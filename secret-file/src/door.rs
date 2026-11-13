@@ -12,7 +12,7 @@ use busbar_contract::abi::mechanism::door::{
 use busbar_contract::abi::sdk::cred::resolved;
 use busbar_contract::abi::sdk::door::{abi_str, statement};
 use busbar_contract::abi::sdk::life::{Held, Life, Refreshed, Refusal};
-use busbar_contract::abi::sdk::secret::{failed, settings_of, takes_no_settings};
+use busbar_contract::abi::sdk::secret::{failed, takes_no_settings};
 use busbar_contract::abi::sdk::{Instance, Lent, Out, Safe, SafeSlot};
 use busbar_contract::abi::secret::{cancel, CheckIn, ResolveIn, ResolveOut};
 
@@ -87,7 +87,7 @@ impl SafeSlot for Resolve {
             return Outcome::Refused;
         }
         let settings = input.field(|i| &i.settings).bytes();
-        match settings_of(settings).and_then(|s| crate::resolve(&s)) {
+        match crate::reference(settings).and_then(|path| crate::resolve_path(&path, |_| ())) {
             Ok(material) => resolved(input, &mut out, material),
             Err(e) => failed(&mut out, e),
         }
@@ -109,7 +109,7 @@ impl SafeSlot for Check {
         mut out: Out<'_, OutHead>,
     ) -> Outcome {
         let settings = input.field(|i| &i.settings).bytes();
-        match settings_of(settings).and_then(|s| crate::reference_path(&s).map(|_| ())) {
+        match crate::reference(settings).map(|_| ()) {
             Ok(()) => Outcome::Ready,
             Err(error) => out.fail(Refusal::failed(error.message)),
         }
