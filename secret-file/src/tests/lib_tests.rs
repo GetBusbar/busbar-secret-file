@@ -758,3 +758,111 @@ fn a_non_blank_path_is_opened_untrimmed() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(got.expect("resolves") == Held::new(b"spaced".to_vec()));
 }
+
+/// The map-free reading of a reference's raw settings answers exactly what the SDK's map then
+/// [`reference_path`] answer: the same path, or the same refusal kind and text, for every shape.
+#[test]
+fn the_borrowed_reference_reading_matches_the_map_reading_for_every_shape() {
+    let corpus: &[&[u8]] = &[
+        br#"{"path":"/run/secrets/x"}"#,
+        br#" { "path" : "/run/secrets/x" } "#,
+        br#"{"path":"A","path":"B"}"#,
+        br#"{"path":1,"path":"B"}"#,
+        br#"{"path":"A","path":1}"#,
+        br#"{"path":"A","other":1}"#,
+        br#"{"zeta":1,"alpha":2,"path":"A"}"#,
+        br#"{"path":"A"}"#,
+        br#"{"path":" spaced "}"#,
+        br#"{"path":"  "}"#,
+        br#"{"path":"\t\n"}"#,
+        br#"{"path":""}"#,
+        br#"{"path":null}"#,
+        br#"{"path":["A"]}"#,
+        br#"{"path":{"x":"A"}}"#,
+        br#"{"a\n\nb":1}"#,
+        br#"{}"#,
+        b"",
+        b"[]",
+        b"\"path\"",
+        b"null",
+        br#"{"path":"A"} x"#,
+        br#"{"path":"A",}"#,
+        br#"{"path":"A""#,
+        br#"{"path":"\ud800"}"#,
+        b"{\"path\":\"\xff\"}",
+        b"{\"path\":\"/p/\\u00e4\\n\"}",
+        br#"{"path":"A","x":1e400}"#,
+    ];
+    for bytes in corpus {
+        let map = settings_of(bytes).and_then(|s| reference_path(&s).map(str::to_owned));
+        let fast = reference(bytes).map(Cow::into_owned);
+        match (map, fast) {
+            (Ok(a), Ok(b)) => assert_eq!(a, b, "{:?}", String::from_utf8_lossy(bytes)),
+            (Err(a), Err(b)) => {
+                assert_eq!(a.kind, b.kind, "{:?}", String::from_utf8_lossy(bytes));
+                assert_eq!(a.message, b.message, "{:?}", String::from_utf8_lossy(bytes));
+            }
+            (a, b) => panic!(
+                "{:?}: map {:?} vs borrowed {:?}",
+                String::from_utf8_lossy(bytes),
+                a.map_err(|e| e.message),
+                b.map_err(|e| e.message)
+            ),
+        }
+    }
+}
+
+/// The plain `{"path":"P"}` is read without copying the path: it is borrowed from the settings
+/// bytes themselves.
+#[test]
+fn a_plain_reference_borrows_its_path_from_the_settings_bytes() {
+    let bytes = br#"{"path":"/run/secrets/x"}"#;
+    match reference(bytes).expect("names the path") {
+        Cow::Borrowed(path) => {
+            assert_eq!(path, "/run/secrets/x");
+            assert!(bytes.as_ptr_range().contains(&path.as_ptr()), "borrowed");
+        }
+        Cow::Owned(path) => panic!("copied {path:?}"),
+    }
+}
+
+/// The one-buffer `shown` names every path exactly as the per-character build it replaced did.
+#[test]
+fn a_shown_path_matches_the_per_character_escape() {
+    let per_char = |path: &str| -> String {
+        path.chars()
+            .map(|c| {
+                if c.is_control() {
+                    c.escape_debug().to_string()
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect()
+    };
+    for path in [
+        "",
+        "/run/secrets/x",
+        "/p/\u{e4}\u{1F600} \"q\" \\b",
+        "/p/a\nb\r\t\u{1b}[2J\u{0}\u{7f}\u{85}",
+        "\u{200b}\u{feff}/x",
+    ] {
+        assert_eq!(shown(path), per_char(path), "{path:?}");
+    }
+}
+
+/// A file that keeps its stated length is read straight into ONE buffer (no read chunk, no
+/// regrowth) holding exactly its bytes, plus the zeroed end-of-file byte past the length.
+#[test]
+fn a_stated_length_reads_into_one_buffer() {
+    let data = vec![b'k'; 20_000];
+    let mut seen = Vec::new();
+    let got = read_bounded(&mut &data[..], data.len() as u64, "/p/one", |b| {
+        if !seen.contains(&b.as_ptr()) {
+            seen.push(b.as_ptr());
+        }
+    })
+    .expect("resolves");
+    assert_eq!(seen.len(), 1, "one buffer held the bytes");
+    assert!(got == Held::new(data));
+}
