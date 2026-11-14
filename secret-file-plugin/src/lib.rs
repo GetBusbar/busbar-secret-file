@@ -33,9 +33,5 @@ pub use busbar_secret_file::{door, DECLARES, MACRO_DOOR, NAME};
     )
 )]
 mod exported {
-    #[expect(
-        unsafe_code,
-        reason = "boot: export_door! emits the one reviewed #[unsafe(no_mangle)] symbol"
-    )]
     busbar_contract::export_door!(busbar_secret_file::door);
 }
