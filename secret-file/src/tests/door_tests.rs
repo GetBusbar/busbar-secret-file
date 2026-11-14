@@ -18,7 +18,6 @@ const EXPECTED: [(u32, &str, &str); 4] = [
 ];
 
 /// The text an `AbiStr` built from a `'static str` names.
-#[allow(unsafe_code)]
 fn text(s: AbiStr) -> &'static str {
     assert!(!s.is_absent(), "a rewrite string is present");
     // SAFETY: every `AbiStr` here is `abi_str` over a `'static str`.
@@ -26,7 +25,6 @@ fn text(s: AbiStr) -> &'static str {
 }
 
 /// The rewrites the shipped Statement states.
-#[allow(unsafe_code)]
 fn stated() -> &'static [Rewrite] {
     let s = super::STATEMENT;
     // SAFETY: `rewrites`/`rewrites_len` are the static `REWRITES` slice's pointer and length.
