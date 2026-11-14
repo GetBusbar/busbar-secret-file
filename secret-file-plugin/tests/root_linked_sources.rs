@@ -206,8 +206,11 @@ fn resolve_linked_file_symlink_to_a_regular_file_still_resolves() {
     let _ = std::fs::remove_file(&target);
 }
 
+/// Pins what the SOURCE returns through SecretRows for a whitespace-only file: its bytes, unchanged.
+/// This is not what Busbar admits: the product refuses a whitespace-only secret in the kernel
+/// (core `crates/busbar-kernel/tests/linked_blank_secret.rs`, D-blank-secrets).
 #[test]
-fn resolve_linked_file_whitespace_only_content_resolves_as_1_5_5_did() {
+fn resolve_linked_file_source_returns_whitespace_only_content_unchanged() {
     for blank in [b"   ".to_vec(), b"\n\r\n".to_vec(), b"\t \n".to_vec()] {
         let path = temp_path("FILE_BLANK");
         std::fs::write(&path, &blank).unwrap();
