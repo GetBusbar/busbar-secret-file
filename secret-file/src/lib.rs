@@ -185,7 +185,7 @@ fn read_bounded(
         }
     }
     // Only the length shrinks: the capacity past it holds zeros, and the `Held` wipes all of it.
-    Ok(Held::new(std::mem::take(&mut *buf.into_zeroizing())))
+    Ok(Held::new(buf.into_vec()))
 }
 
 /// The refusal an I/O error reads as: its code, and a text naming the path and the cause.
