@@ -153,49 +153,39 @@ fn read_bounded(
     path: &str,
     mut seen: impl FnMut(&[u8]),
 ) -> SecretResult<Held<Vec<u8>>> {
-    use zeroize::Zeroizing;
+    use busbar_contract::secure::{SecureVec, Tail};
 
     let io = |e: std::io::Error| io_refusal(path, &e);
+    let overflow = |_| io(std::io::ErrorKind::OutOfMemory.into());
 
+    // One zeroed allocation of the stated length plus the byte the end-of-file read lands in: a
+    // reader that keeps its stated length is read straight into it and copied nowhere. A reader
+    // that outruns it grows the secure buffer, which moves only the live bytes into a fresh zeroed
+    // block and wipes the old one (LINT-RULES LR-117).
     let len = usize::try_from(hint).unwrap_or(MAX).saturating_add(1);
-    let mut buf: Vec<u8> = Vec::new();
-    buf.try_reserve_exact(len).map_err(|e| io(e.into()))?;
-    // Initialized, since the reader writes into a slice: every byte the wipe covers is defined.
-    // Zeroed to its exact length before it is wiping, so it never grows (LINT-RULES LR-117).
-    buf.resize(len, 0);
-    let mut buf = Zeroizing::new(buf);
-    let mut filled = 0;
+    let mut buf = SecureVec::with_capacity(len).map_err(overflow)?;
     loop {
-        if filled == buf.len() {
-            // Outgrown (the reader yielded more than it stated): a bigger zeroizing buffer, the
-            // bytes so far copied over, the old one wiped as it drops. `MAX + 1` is room enough to
-            // see a reader run past the bound.
-            let want = filled.saturating_mul(2).max(filled + GROW).min(MAX + 1);
-            // Zeroed to its exact size first, then the bytes copied in: it never grows (LR-117).
-            let mut bigger: Vec<u8> = Vec::new();
-            bigger.try_reserve_exact(want).map_err(|e| io(e.into()))?;
-            bigger.resize(want, 0);
-            bigger[..filled].copy_from_slice(&buf[..filled]);
-            let bigger = Zeroizing::new(bigger);
-            seen(&bigger[..filled]);
-            buf = bigger;
-        }
-        let n = match r.read(&mut buf[filled..]) {
+        // `MAX + 1` is room enough to see a reader run past the bound.
+        let room = (buf.capacity() - buf.len())
+            .max(GROW)
+            .min(MAX + 1 - buf.len());
+        let n = match buf
+            .read_into(room, Tail::Wipe, |lent| r.read(lent))
+            .map_err(overflow)?
+        {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             r => r.map_err(io)?,
         };
         if n == 0 {
             break;
         }
-        filled += n;
-        seen(&buf[..filled]);
-        if filled > MAX {
+        seen(buf.as_slice());
+        if buf.len() > MAX {
             return Err(over_bound(path));
         }
     }
     // Only the length shrinks: the capacity past it holds zeros, and the `Held` wipes all of it.
-    buf.truncate(filled);
-    Ok(Held::new(std::mem::take(&mut *buf)))
+    Ok(Held::new(std::mem::take(&mut *buf.into_zeroizing())))
 }
 
 /// The refusal an I/O error reads as: its code, and a text naming the path and the cause.
