@@ -195,6 +195,7 @@ dependencies = [
  "busbar-contract",
  "jsonschema",
  "libc",
+ "serde",
  "serde_json",
  "zeroize",
 ]
