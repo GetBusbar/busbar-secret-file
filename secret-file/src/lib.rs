@@ -9,6 +9,8 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 #![cfg_attr(test, deny(unsafe_code))]
 
+use std::borrow::Cow;
+
 use busbar_contract::abi::mechanism::check::HARD_MAX_BYTES;
 use busbar_contract::abi::sdk::cred::Held;
 use busbar_contract::secret::{SecretErrorKind, SecretModuleError, SecretResult};
@@ -55,22 +57,34 @@ pub const DECLARES: &str = include_str!("../declares.json");
 const MAX: usize = HARD_MAX_BYTES as usize;
 
 /// `path` as a refusal names it: control characters (a kept newline, a CR, an ESC) escaped, so
-/// the refusal stays one well-formed line; any other path reads exactly as written.
-fn shown(path: &str) -> String {
-    path.chars()
-        .map(|c| {
+/// the refusal stays one well-formed line; any other path reads exactly as written. Written
+/// straight into the refusal's own text (runs of plain characters as whole slices), never through
+/// an intermediate `String`.
+struct Shown<'a>(&'a str);
+
+impl std::fmt::Display for Shown<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut plain = 0;
+        for (at, c) in self.0.char_indices() {
             if c.is_control() {
-                c.escape_debug().to_string()
-            } else {
-                c.to_string()
+                f.write_str(&self.0[plain..at])?;
+                std::fmt::Display::fmt(&c.escape_debug(), f)?;
+                plain = at + c.len_utf8();
             }
-        })
-        .collect()
+        }
+        f.write_str(&self.0[plain..])
+    }
+}
+
+/// [`Shown`] as an owned text (the tests' view of it).
+#[cfg(test)]
+fn shown(path: &str) -> String {
+    Shown(path).to_string()
 }
 
 /// The refusal a file above [`MAX`] reads as: the path and the bound, never the content.
 fn over_bound(path: &str) -> SecretModuleError {
-    let path = shown(path);
+    let path = Shown(path);
     SecretModuleError::invalid(format!(
         "secret file:{path} cannot resolve: the file is larger than {HARD_MAX_BYTES} bytes, the \
          most a secret may hold (fail-closed)"
@@ -125,10 +139,15 @@ fn read_file(path: &str, seen: impl FnMut(&[u8])) -> SecretResult<Held<Vec<u8>>>
     read_bounded(&mut file, md.len(), path, seen)
 }
 
+/// The least a buffer grows by once a reader outruns the length it stated.
+const GROW: usize = 8192;
+
 /// The bounded, wiped read loop of [`read_file`], over any reader: `hint` is the length the opened
-/// handle stated (it sizes the first buffer; a reader may yield more or fewer bytes than it).
-/// `seen` is shown every buffer that holds file bytes, as it holds them (the wipe tests' probe;
-/// [`resolve`] passes a no-op).
+/// handle stated. It sizes the ONE buffer the bytes are read straight into, plus the byte the
+/// end-of-file read lands in; a reader may yield more or fewer bytes than it. There is no separate
+/// read chunk: a file that keeps its stated length is read into exactly one zeroizing allocation
+/// and copied nowhere. `seen` is shown every buffer that holds file bytes, as it holds them (the
+/// wipe tests' probe; [`resolve_path`]'s callers pass a no-op).
 fn read_bounded(
     r: &mut impl std::io::Read,
     hint: u64,
@@ -139,33 +158,40 @@ fn read_bounded(
 
     let io = |e: std::io::Error| io_refusal(path, &e);
 
-    let len = usize::try_from(hint).unwrap_or(MAX);
+    let len = usize::try_from(hint).unwrap_or(MAX).saturating_add(1);
     let mut buf = Zeroizing::new(Vec::new());
-    buf.try_reserve_exact(len.saturating_add(1))
-        .map_err(|e| io(e.into()))?;
-    let mut chunk = Zeroizing::new(vec![0_u8; 8192]);
+    buf.try_reserve_exact(len).map_err(|e| io(e.into()))?;
+    // Initialized, since the reader writes into a slice: every byte the wipe covers is defined.
+    buf.resize(len, 0);
+    let mut filled = 0;
     loop {
-        let n = match r.read(&mut chunk[..]) {
+        if filled == buf.len() {
+            // Outgrown (the reader yielded more than it stated): a bigger zeroizing buffer, the
+            // bytes so far copied over, the old one wiped as it drops. `MAX + 1` is room enough to
+            // see a reader run past the bound.
+            let want = filled.saturating_mul(2).max(filled + GROW).min(MAX + 1);
+            let mut bigger = Zeroizing::new(Vec::new());
+            bigger.try_reserve_exact(want).map_err(|e| io(e.into()))?;
+            bigger.extend_from_slice(&buf[..filled]);
+            bigger.resize(want, 0);
+            seen(&bigger[..filled]);
+            buf = bigger;
+        }
+        let n = match r.read(&mut buf[filled..]) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             r => r.map_err(io)?,
         };
         if n == 0 {
             break;
         }
-        seen(&chunk[..n]);
-        if buf.len() + n > MAX {
+        filled += n;
+        seen(&buf[..filled]);
+        if filled > MAX {
             return Err(over_bound(path));
         }
-        if buf.len() + n > buf.capacity() {
-            let mut bigger = Zeroizing::new(Vec::new());
-            let want = (buf.len() + n).saturating_mul(2).min(MAX);
-            bigger.try_reserve_exact(want).map_err(|e| io(e.into()))?;
-            bigger.extend_from_slice(&buf);
-            buf = bigger;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        seen(&buf[..]);
     }
+    // Only the length shrinks: the capacity past it holds zeros, and the `Held` wipes all of it.
+    buf.truncate(filled);
     Ok(Held::new(std::mem::take(&mut *buf)))
 }
 
@@ -197,7 +223,7 @@ fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
         | K::OutOfMemory => SecretErrorKind::Unavailable,
         _ => SecretErrorKind::Invalid,
     };
-    let path = shown(path);
+    let path = Shown(path);
     SecretModuleError::new(kind, format!("secret file:{path} cannot resolve: {e}"))
 }
 
@@ -208,11 +234,112 @@ fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
 /// Fail-closed: a missing, unreadable, empty, non-regular or over-bound file is refused, and so
 /// is a missing or blank `path` or a reference naming any setting but `path`. The text names the
 /// path, never the content.
+#[cfg(test)]
 pub(crate) fn resolve(
     settings: &serde_json::Map<String, serde_json::Value>,
 ) -> SecretResult<Held<Vec<u8>>> {
     let path = reference_path(settings)?;
     resolve_path(path, |_| ())
+}
+
+/// The path a reference's raw settings bytes name, judged exactly as
+/// [`busbar_contract::abi::sdk::secret::settings_of`] then [`reference_path`] judge them.
+///
+/// The common shape, `{"path":"P"}`, is read straight off the bytes by serde_json's own parser
+/// into a path borrowed from them: no map, no key or value `String`, nothing copied (an escaped
+/// path is the one owned case). Every other shape (no settings, another key, a non-string `path`,
+/// malformed JSON) takes the SDK's map and [`reference_path`] unchanged, so its answer and refusal
+/// text are theirs, byte for byte.
+///
+/// # Errors
+/// As [`settings_of`](busbar_contract::abi::sdk::secret::settings_of) and [`reference_path`].
+pub(crate) fn reference(bytes: &[u8]) -> SecretResult<Cow<'_, str>> {
+    if let Some(path) = sole_path(bytes) {
+        if path.trim().is_empty() {
+            return Err(missing_path());
+        }
+        return Ok(path);
+    }
+    let settings = busbar_contract::abi::sdk::secret::settings_of(bytes)?;
+    reference_path(&settings).map(|p| Cow::Owned(p.to_owned()))
+}
+
+/// `bytes` as exactly one JSON object whose every member is `"path"` with a string value (the last
+/// one when repeated, as serde_json's map keeps it): that string. `None` for any other input.
+fn sole_path(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    use serde::de::{Deserializer as _, Error as _, MapAccess, Visitor};
+    use std::fmt;
+
+    /// A map key: whether it is exactly [`KEY`] (compared in place, never copied).
+    struct IsKey;
+    impl Visitor<'_> for IsKey {
+        type Value = bool;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string key")
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<bool, E> {
+            Ok(v == KEY)
+        }
+    }
+    impl<'de> serde::de::DeserializeSeed<'de> for IsKey {
+        type Value = bool;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+            d.deserialize_str(self)
+        }
+    }
+
+    /// A string value, borrowed from the input when it holds no escape.
+    struct Text;
+    impl<'de> Visitor<'de> for Text {
+        type Value = Cow<'de, str>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string")
+        }
+        fn visit_borrowed_str<E: serde::de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+            Ok(Cow::Borrowed(v))
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(Cow::Owned(v.to_owned()))
+        }
+    }
+    impl<'de> serde::de::DeserializeSeed<'de> for Text {
+        type Value = Cow<'de, str>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_str(self)
+        }
+    }
+
+    /// The object: every member `"path"` with a string, at least one.
+    struct Sole;
+    impl<'de> Visitor<'de> for Sole {
+        type Value = Cow<'de, str>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an object naming only settings.path")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut path = None;
+            while let Some(is_key) = map.next_key_seed(IsKey)? {
+                if !is_key {
+                    return Err(A::Error::custom("another setting"));
+                }
+                path = Some(map.next_value_seed(Text)?);
+            }
+            path.ok_or_else(|| A::Error::custom("no settings.path"))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let path = de.deserialize_map(Sole).ok()?;
+    de.end().ok()?;
+    Some(path)
+}
+
+/// The refusal of a reference with no (or a blank, or a non-string) `settings.path`.
+fn missing_path() -> SecretModuleError {
+    SecretModuleError::invalid(
+        "secret module 'file' requires settings.path naming the file \
+         (e.g. `{ file: /run/secrets/x }` or `{ module: file, settings: { path: /run/secrets/x } }`)",
+    )
 }
 
 pub(crate) fn reference_path(
@@ -225,24 +352,19 @@ pub(crate) fn reference_path(
              settings.path (fail-closed)"
         )));
     }
-    let path = match settings.get(KEY).and_then(|v| v.as_str()) {
-        Some(p) if !p.trim().is_empty() => p,
-        _ => {
-            return Err(SecretModuleError::invalid(
-                "secret module 'file' requires settings.path naming the file \
-                 (e.g. `{ file: /run/secrets/x }` or `{ module: file, settings: { path: /run/secrets/x } }`)",
-            ))
-        }
-    };
-    Ok(path)
+    match settings.get(KEY).and_then(|v| v.as_str()) {
+        Some(p) if !p.trim().is_empty() => Ok(p),
+        _ => Err(missing_path()),
+    }
 }
 
-fn resolve_path(path: &str, seen: impl FnMut(&[u8])) -> SecretResult<Held<Vec<u8>>> {
+/// Read the file `path` names, refusing an empty one (the resolve after the reference is judged).
+pub(crate) fn resolve_path(path: &str, seen: impl FnMut(&[u8])) -> SecretResult<Held<Vec<u8>>> {
     match read_file(path, seen) {
         Ok(bytes) if bytes.is_empty() => Err(SecretModuleError::invalid(format!(
             "secret file:{} resolved to an EMPTY file; a secret must be non-empty \
              (fail-closed)",
-            shown(path)
+            Shown(path)
         ))),
 
         r => r,

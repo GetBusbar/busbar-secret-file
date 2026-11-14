@@ -478,7 +478,8 @@ fn the_linked_and_the_dropped_in_file_plugin_are_one_plugin() {
     );
     assert_eq!(linked["open"], "Ready lease=false ");
     assert_eq!(
-        linked["open_again"], "Refused lease=false ",
+        linked["open_again"],
+        "Refused lease=false the host refused this call: the op does not fit this instance (an op it lacks, a short frame, or not open)",
         "one open per instance"
     );
     let mut resolved = linked["resolve"].clone();
