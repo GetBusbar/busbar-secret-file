@@ -3,7 +3,6 @@
 
 //! Observe initialized read-buffer prefixes across growth, failure and resolved-value drop.
 
-#[allow(unsafe_code)]
 #[path = "wipe_probe.rs"]
 mod probe;
 
