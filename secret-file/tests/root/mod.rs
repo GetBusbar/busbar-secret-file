@@ -10,7 +10,7 @@ use std::collections::HashMap;
 #[test]
 fn test_validate_rejects_empty_canonical_file_secret_ref() {
     let empty_file: config::SecretRef =
-        serde_yaml::from_str("{ module: file, settings: { path: \"\" } }")
+        busbar_contract::yaml::from_str("{ module: file, settings: { path: \"\" } }")
             .expect("canonical empty-path file ref deserializes");
     let mut providers = HashMap::new();
     let mut p = make_provider(proto_a(), "https://api.acme.example.com", "IGNORED");
