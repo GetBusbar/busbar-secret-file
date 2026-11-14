@@ -13,6 +13,22 @@ use busbar_contract::abi::mechanism::check::HARD_MAX_BYTES;
 use busbar_contract::abi::sdk::cred::Held;
 use busbar_contract::secret::{SecretErrorKind, SecretModuleError, SecretResult};
 
+// busbar:request-path
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect,
+        clippy::or_fun_call,
+        clippy::needless_pass_by_value,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason
+    )
+)]
 mod door;
 
 /// The word config names this source by: its module alias and its reference sugar
