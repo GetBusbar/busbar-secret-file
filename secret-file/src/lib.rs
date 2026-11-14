@@ -159,10 +159,12 @@ fn read_bounded(
     let io = |e: std::io::Error| io_refusal(path, &e);
 
     let len = usize::try_from(hint).unwrap_or(MAX).saturating_add(1);
-    let mut buf = Zeroizing::new(Vec::new());
+    let mut buf: Vec<u8> = Vec::new();
     buf.try_reserve_exact(len).map_err(|e| io(e.into()))?;
     // Initialized, since the reader writes into a slice: every byte the wipe covers is defined.
+    // Zeroed to its exact length before it is wiping, so it never grows (LINT-RULES LR-117).
     buf.resize(len, 0);
+    let mut buf = Zeroizing::new(buf);
     let mut filled = 0;
     loop {
         if filled == buf.len() {
@@ -170,10 +172,12 @@ fn read_bounded(
             // bytes so far copied over, the old one wiped as it drops. `MAX + 1` is room enough to
             // see a reader run past the bound.
             let want = filled.saturating_mul(2).max(filled + GROW).min(MAX + 1);
-            let mut bigger = Zeroizing::new(Vec::new());
+            // Zeroed to its exact size first, then the bytes copied in: it never grows (LR-117).
+            let mut bigger: Vec<u8> = Vec::new();
             bigger.try_reserve_exact(want).map_err(|e| io(e.into()))?;
-            bigger.extend_from_slice(&buf[..filled]);
             bigger.resize(want, 0);
+            bigger[..filled].copy_from_slice(&buf[..filled]);
+            let bigger = Zeroizing::new(bigger);
             seen(&bigger[..filled]);
             buf = bigger;
         }
