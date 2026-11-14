@@ -35,7 +35,7 @@ reference to a missing file passes this syntax check; `resolve` judges the file 
 
 busbar 1.5.5 resolved `file:` in core (`crates/busbar/src/config/secret.rs` `resolve_builtin`, a
 plain `std::fs::read`). Valid references behave as they did there: a regular file resolves to its
-bytes whole and untouched, a blank file resolves, an empty file is refused, a missing file and a
+bytes whole and untouched, a whitespace-only file is returned as read (Busbar refuses it at admission, core D-blank-secrets), an empty file is refused, a missing file and a
 missing or blank `path` keep 1.5.5's texts. Only invalid references are answered differently:
 
 - **A setting other than `path` is refused, naming it.** 1.5.5 read `settings.path` and ignored
