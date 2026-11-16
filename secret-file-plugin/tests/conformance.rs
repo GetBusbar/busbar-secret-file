@@ -37,6 +37,8 @@ fn reference(path: &Path) -> Vec<u8> {
 fn the_secret_suite_holds_for_this_plugin() {
     let dir = dir();
     let present = dir.join("set");
+    // Never created: a well-formed reference naming nothing, which the suite requires to be REFUSED R_NOT_FOUND.
+    let absent = reference(&dir.join("busbar-suite-no-such-secret-7f3a"));
     std::fs::write(&present, VALUE).expect("the present fixture");
     let known = [(reference(&present), VALUE.to_vec())];
     let known: Vec<(&[u8], &[u8])> = known
@@ -44,7 +46,7 @@ fn the_secret_suite_holds_for_this_plugin() {
         .map(|(r, v)| (r.as_slice(), v.as_slice()))
         .collect();
 
-    suites::secret(&PLUGIN, b"{}", FakeNeeds::new(), &known);
+    suites::secret(&PLUGIN, b"{}", FakeNeeds::new(), &known, &[absent.as_slice()]);
 
     std::fs::remove_dir_all(dir).ok();
 }
