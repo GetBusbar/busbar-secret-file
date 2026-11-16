@@ -46,7 +46,13 @@ fn the_secret_suite_holds_for_this_plugin() {
         .map(|(r, v)| (r.as_slice(), v.as_slice()))
         .collect();
 
-    suites::secret(&PLUGIN, b"{}", FakeNeeds::new(), &known, &[absent.as_slice()]);
+    suites::secret(
+        &PLUGIN,
+        b"{}",
+        FakeNeeds::new(),
+        &known,
+        &[absent.as_slice()],
+    );
 
     std::fs::remove_dir_all(dir).ok();
 }
