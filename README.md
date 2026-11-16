@@ -58,8 +58,8 @@ missing or blank `path` keep 1.5.5's texts. Only invalid references are answered
 cargo build --release -p busbar-secret-file-plugin --features dropped-in
 ```
 
-`dropped-in` puts the `busbar_plugin_door` symbol in the cdylib; a build that links the logic
-crate as a row carries no door symbol.
+`dropped-in` puts the `busbar_plugin` symbol (`export!`) in the cdylib; a build that links the logic
+crate as a row carries no export symbol.
 
 ## Tests
 

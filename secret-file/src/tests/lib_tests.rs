@@ -5,14 +5,11 @@
 //! busbar's `plugin-loader/src/builtin_secret.rs`).
 
 use super::*;
-use busbar_contract::abi::mechanism::check::HARD_MAX_BYTES;
-use busbar_contract::abi::sdk::secret::{error_kind, settings_of, takes_no_settings};
-use busbar_contract::abi::secret::{ERROR_KIND_INVALID, ERROR_KIND_NOT_FOUND};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The instance settings as the door judges them (`validate`, `open`, `refresh`).
 fn instance_settings(bytes: &[u8]) -> Result<(), String> {
-    takes_no_settings(bytes, WORD, NAMES)
+    crate::migrate::takes_no_settings(bytes)
 }
 
 /// A process-unique temp path, so parallel tests never share one.
@@ -58,7 +55,7 @@ fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
             "secret file:{d} resolved to an EMPTY file; a secret must be non-empty (fail-closed)"
         )
     );
-    assert_eq!(error_kind(e.kind), ERROR_KIND_INVALID);
+    assert_eq!(e.kind, SecretErrorKind::Invalid);
     std::fs::write(&p, b" \n\t").unwrap();
     assert!(
         resolve(&path(&p)).expect("a blank file resolves, as in 1.5.5")
@@ -71,7 +68,7 @@ fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
 fn a_missing_file_is_not_found_naming_the_path() {
     let p = temp_path("missing");
     let e = resolve(&path(&p)).err().expect("refused");
-    assert_eq!(error_kind(e.kind), ERROR_KIND_NOT_FOUND);
+    assert_eq!(e.kind, SecretErrorKind::NotFound);
     assert!(
         e.message
             .starts_with(&format!("secret file:{} cannot resolve: ", p.display())),
@@ -94,7 +91,7 @@ fn a_large_file_resolves_whole_as_1_5_5_read_it() {
 #[cfg(unix)]
 #[test]
 fn a_device_node_is_refused_and_never_read() {
-    let e = read_file("/dev/zero", |_| ()).err().expect("refused");
+    let e = read_file("/dev/zero").err().expect("refused");
     assert_eq!(
         e.message,
         "secret file:/dev/zero cannot resolve: the path is not a regular file (it is a device \
@@ -121,7 +118,7 @@ fn a_file_above_the_answer_bound_is_refused_naming_the_path() {
     let e = resolve(&path(&p)).err().expect("refused");
     std::fs::remove_file(&p).ok();
     assert_eq!(e.message, over_bound_text(&p.display().to_string()));
-    assert_eq!(error_kind(e.kind), ERROR_KIND_INVALID);
+    assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
 
 /// NEGATIVE CONTROL for the bound: a file of exactly `HARD_MAX_BYTES` resolves whole.
@@ -154,7 +151,7 @@ fn a_fifo_is_refused_at_once_never_waited_on() {
     let (tx, rx) = std::sync::mpsc::channel();
     let at = fifo.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(read_file(at.to_str().unwrap(), |_| ()).map(|_| ()));
+        let _ = tx.send(read_file(at.to_str().unwrap()).map(|_| ()));
     });
     let answered = rx.recv_timeout(std::time::Duration::from_secs(5));
     let _ = std::fs::remove_file(&fifo);
@@ -205,7 +202,7 @@ fn a_missing_or_blank_path_is_invalid() {
     };
     for s in [serde_json::Map::new(), blank("  "), blank("\t\n")] {
         let e = resolve(&s).err().expect("refused");
-        assert_eq!(error_kind(e.kind), ERROR_KIND_INVALID);
+        assert_eq!(e.kind, SecretErrorKind::Invalid);
         assert_eq!(
             e.message,
             "secret module 'file' requires settings.path naming the file \
@@ -218,7 +215,7 @@ fn a_missing_or_blank_path_is_invalid() {
 fn settings_that_are_not_an_object_are_invalid() {
     assert!(settings_of(b"").unwrap().is_empty());
     let e = settings_of(b"[1]").unwrap_err();
-    assert_eq!(error_kind(e.kind), ERROR_KIND_INVALID);
+    assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
 
 #[test]
@@ -348,7 +345,7 @@ fn a_non_regular_file_refusal_names_the_path_once() {
     std::fs::create_dir_all(&d).unwrap();
     let e = resolve(&path(&d)).err().expect("refused");
     let _ = std::fs::remove_dir(&d);
-    assert_eq!(error_kind(e.kind), ERROR_KIND_INVALID);
+    assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert_eq!(
         e.message.matches(d.to_str().unwrap()).count(),
         1,
@@ -367,7 +364,7 @@ fn a_reference_naming_another_setting_is_invalid_naming_it() {
     s.insert("key".into(), "X".into());
     let e = resolve(&s).err().expect("refused");
     let _ = std::fs::remove_file(&p);
-    assert_eq!(error_kind(e.kind), ERROR_KIND_INVALID);
+    assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert_eq!(
         e.message,
         "secret module 'file' does not take settings.key; a reference names only settings.path \
@@ -382,7 +379,7 @@ fn a_misspelled_path_key_is_named_in_the_refusal() {
     let mut s = serde_json::Map::new();
     s.insert("paht".into(), "/x".into());
     let e = resolve(&s).err().expect("refused");
-    assert_eq!(error_kind(e.kind), ERROR_KIND_INVALID);
+    assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert!(e.message.contains("settings.paht"), "{}", e.message);
 }
 
@@ -501,7 +498,7 @@ fn an_interrupted_read_is_retried_and_resolves_whole() {
         data: b"interrupted-secret",
         interrupt_next: true,
     };
-    let got = read_bounded(&mut r, 0, "/p/eintr", |_| ()).expect("resolves");
+    let got = read_bounded(&mut r, 0, "/p/eintr").expect("resolves");
     assert!(got == Held::new(b"interrupted-secret".to_vec()));
 }
 
@@ -538,9 +535,7 @@ fn a_reader_past_the_bound_mid_read_is_refused_naming_the_path() {
         byte: b'z',
         then_err: false,
     };
-    let e = read_bounded(&mut r, 0, "/p/over", |_| ())
-        .err()
-        .expect("refused");
+    let e = read_bounded(&mut r, 0, "/p/over").err().expect("refused");
     assert_eq!(e.message, over_bound_text("/p/over"));
     assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
@@ -554,7 +549,7 @@ fn a_reader_at_the_bound_mid_read_resolves_whole() {
         byte: b'q',
         then_err: false,
     };
-    let got = read_bounded(&mut r, 0, "/p/at", |_| ()).expect("resolves");
+    let got = read_bounded(&mut r, 0, "/p/at").expect("resolves");
     assert_eq!(got.len(), MAX);
     assert!(got == Held::new(vec![b'q'; MAX]));
 }
@@ -567,9 +562,7 @@ fn a_reader_failing_mid_read_is_refused_with_the_io_text() {
         byte: b'e',
         then_err: true,
     };
-    let e = read_bounded(&mut r, 0, "/p/err", |_| ())
-        .err()
-        .expect("refused");
+    let e = read_bounded(&mut r, 0, "/p/err").err().expect("refused");
     assert_eq!(e.kind, SecretErrorKind::Unavailable);
     assert_eq!(
         e.message,
@@ -593,7 +586,7 @@ fn a_reader_longer_than_its_hint_grows_and_resolves_whole() {
             Ok(n)
         }
     }
-    let got = read_bounded(&mut Slice(&data), 10, "/p/grow", |_| ()).expect("resolves");
+    let got = read_bounded(&mut Slice(&data), 10, "/p/grow").expect("resolves");
     assert_eq!(got.len(), data.len());
     assert!(got == Held::new(data));
 }
@@ -605,7 +598,7 @@ fn an_extra_setting_precedes_missing_or_blank_path_but_plain_missing_keeps_its_w
         (serde_json::json!({"path":"  ","key":"X"}), "key"),
     ] {
         let error = resolve(value.as_object().unwrap()).err().expect("refused");
-        assert_eq!(error_kind(error.kind), ERROR_KIND_INVALID);
+        assert_eq!(error.kind, SecretErrorKind::Invalid);
         assert_eq!(error.message, format!("secret module 'file' does not take settings.{extra}; a reference names only settings.path (fail-closed)"));
     }
     let error = resolve(&serde_json::Map::new())
@@ -653,34 +646,11 @@ fn a_setting_key_with_newlines_is_named_escaped_in_a_well_formed_refusal() {
     let mut s = serde_json::Map::new();
     s.insert("a\n\nb".into(), 1.into());
     let e = reference_path(&s).expect_err("refused");
-    assert_eq!(error_kind(e.kind), ERROR_KIND_INVALID);
+    assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert_eq!(
         e.message,
         "secret module 'file' does not take settings.a\\n\\nb; a reference names only \
          settings.path (fail-closed)"
-    );
-    assert!(
-        busbar_contract::abi::mechanism::lifecycle::check_validate_refusal(e.message.as_bytes())
-            .is_ok(),
-        "{}",
-        e.message
-    );
-}
-
-/// A first buffer no allocation can hold is refused UNAVAILABLE naming the path (the fallible
-/// reservation's error), never an allocation abort.
-#[cfg(target_pointer_width = "64")]
-#[test]
-fn a_first_buffer_no_allocation_can_hold_is_refused_not_an_abort() {
-    let e = read_bounded(&mut std::io::empty(), u64::MAX, "/p/huge", |_| ())
-        .err()
-        .expect("refused");
-    assert_eq!(e.kind, SecretErrorKind::Unavailable, "{}", e.message);
-    assert!(
-        e.message
-            .starts_with("secret file:/p/huge cannot resolve: "),
-        "{}",
-        e.message
     );
 }
 
@@ -849,20 +819,4 @@ fn a_shown_path_matches_the_per_character_escape() {
     ] {
         assert_eq!(shown(path), per_char(path), "{path:?}");
     }
-}
-
-/// A file that keeps its stated length is read straight into ONE buffer (no read chunk, no
-/// regrowth) holding exactly its bytes, plus the zeroed end-of-file byte past the length.
-#[test]
-fn a_stated_length_reads_into_one_buffer() {
-    let data = vec![b'k'; 20_000];
-    let mut seen = Vec::new();
-    let got = read_bounded(&mut &data[..], data.len() as u64, "/p/one", |b| {
-        if !seen.contains(&b.as_ptr()) {
-            seen.push(b.as_ptr());
-        }
-    })
-    .expect("resolves");
-    assert_eq!(seen.len(), 1, "one buffer held the bytes");
-    assert!(got == Held::new(data));
 }

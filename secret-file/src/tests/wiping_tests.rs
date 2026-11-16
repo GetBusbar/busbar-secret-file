@@ -1,129 +1,142 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Observe initialized read-buffer prefixes across growth, failure and resolved-value drop.
+//! No freed block holds file bytes: a resolved value, every outgrown generation of the read buffer, and the
+//! buffers of a failed or refused read are wiped before they are freed. The SDK test host's `Watch` is this
+//! unit-test binary's allocator (SDK-SAFE-TEST-HOST §3.4): armed with a canary, it scans every block freed
+//! for it, in `dealloc`.
 
-#[path = "wipe_probe.rs"]
-mod probe;
+use busbar_plugin_test::Watch;
 
-use busbar_contract::abi::sdk::cred::Held;
-use busbar_contract::secret::SecretErrorKind;
+use super::*;
 
-const VALUE: &[u8] = b"CANARY-FILE-VALUE-7a2c";
+#[global_allocator]
+static WATCH: Watch = Watch::new();
 
-/// The read seam's observer: registers every buffer `read_bounded` shows it as file bytes.
-fn watch(bytes: &[u8]) {
-    probe::watch("file bytes", bytes);
-}
+const CANARY: &[u8] = b"CANARY-FILE-VALUE-7a2c";
 
-#[test]
-fn a_resolved_file_is_wiped_before_it_is_freed() {
-    let at = std::env::temp_dir().join(format!("busbar-secret-file-wiping-{}", std::process::id()));
-    std::fs::write(&at, VALUE).expect("the canary file");
-    let settings = serde_json::json!({ "path": at.to_str().unwrap() })
-        .as_object()
-        .unwrap()
-        .clone();
-
-    let observed = probe::Probe::start();
-    let path = super::reference_path(&settings).expect("the reference names its path");
-    let resolved = super::resolve_path(path, watch).expect("the file resolves");
-    assert!(
-        resolved == Held::new(VALUE.to_vec()),
-        "the actual file resolves"
-    );
-    drop(resolved);
-    let report = observed.finish();
-
-    std::fs::remove_file(at).unwrap();
-    report.assert_wiped(&["file bytes"]);
-}
-
-struct ReadThen {
+/// A reader yielding `left` bytes of the canary, repeated, then either the end or an I/O error.
+struct Canary {
+    at: usize,
     left: usize,
-    fail: bool,
+    then_err: bool,
 }
 
-impl std::io::Read for ReadThen {
+impl Canary {
+    fn of(left: usize, then_err: bool) -> Self {
+        Self {
+            at: 0,
+            left,
+            then_err,
+        }
+    }
+}
+
+impl std::io::Read for Canary {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         if self.left == 0 {
-            return if self.fail {
+            return if self.then_err {
                 Err(std::io::ErrorKind::TimedOut.into())
             } else {
                 Ok(0)
             };
         }
         let n = self.left.min(out.len());
-        out[..n].fill(b's');
+        for (i, byte) in out[..n].iter_mut().enumerate() {
+            *byte = CANARY[(self.at + i) % CANARY.len()];
+        }
+        self.at += n;
         self.left -= n;
         Ok(n)
     }
 }
 
+/// NEGATIVE CONTROL: the probe does see a block freed unwiped.
+#[test]
+fn an_unwiped_block_is_seen_by_the_probe() {
+    let unwiped = CANARY.to_vec();
+    let freed = WATCH.armed(CANARY, || drop(unwiped));
+    assert!(freed.blocks_containing_canary >= 1, "{freed:?}");
+}
+
+#[test]
+fn a_resolved_file_is_wiped_before_it_is_freed() {
+    let at = std::env::temp_dir().join(format!("busbar-secret-file-wiping-{}", std::process::id()));
+    std::fs::write(&at, CANARY).expect("the canary file");
+    let path = at.to_str().expect("a UTF-8 temp path").to_owned();
+
+    let mut resolved = None;
+    let freed = WATCH.armed(CANARY, || {
+        let held = resolve_path(&path).expect("the file resolves");
+        assert!(
+            held == Held::new(CANARY.to_vec()),
+            "the actual file resolves"
+        );
+        resolved = Some(held.len());
+        drop(held);
+    });
+
+    std::fs::remove_file(at).expect("the canary file goes");
+    assert_eq!(resolved, Some(CANARY.len()));
+    assert_eq!(freed.blocks_containing_canary, 0, "{freed:?}");
+}
+
 #[test]
 fn growing_reads_wipe_every_old_buffer_and_the_resolved_value() {
-    let observed = probe::Probe::start();
-    let resolved = super::read_bounded(
-        &mut ReadThen {
-            left: 40_000,
-            fail: false,
-        },
-        0,
-        "/growing",
-        watch,
-    )
-    .expect("the reader resolves");
-    assert!(resolved == Held::new(vec![b's'; 40_000]));
-    drop(resolved);
-    let report = observed.finish();
-    // The chunk plus at least two generations of the growing buffer: one initialized buffer
-    // was outgrown (the chunk and one buffer alone register two).
+    let mut len = 0;
+    let freed = WATCH.armed(CANARY, || {
+        let held = read_bounded(&mut Canary::of(40_000, false), 0, "/growing")
+            .expect("the reader resolves");
+        len = held.len();
+        drop(held);
+    });
+    assert_eq!(len, 40_000);
+    // The first buffer was outgrown at least twice, so at least three blocks were allocated.
     assert!(
-        report.allocations() > 2,
-        "the read actually outgrew an initialized buffer"
+        freed.allocs >= 3,
+        "the read actually outgrew a buffer: {freed:?}"
     );
-    report.assert_wiped(&["file bytes"]);
+    assert_eq!(freed.blocks_containing_canary, 0, "{freed:?}");
 }
 
 #[test]
 fn a_read_failure_wipes_all_bytes_already_read() {
-    let observed = probe::Probe::start();
-    let error = super::read_bounded(
-        &mut ReadThen {
-            left: 40_000,
-            fail: true,
-        },
-        0,
-        "/failing",
-        watch,
-    )
-    .err()
-    .expect("the reader fails after yielding material");
-    assert_eq!(error.kind, SecretErrorKind::Unavailable);
-    drop(error);
-    let report = observed.finish();
-    assert!(
-        report.allocations() > 2,
-        "the failed read also exercised growth"
-    );
-    report.assert_wiped(&["file bytes"]);
+    let mut kind = None;
+    let freed = WATCH.armed(CANARY, || {
+        let error = read_bounded(&mut Canary::of(40_000, true), 0, "/failing")
+            .err()
+            .expect("the reader fails after yielding material");
+        kind = Some(error.kind);
+    });
+    assert_eq!(kind, Some(SecretErrorKind::Unavailable));
+    assert!(freed.allocs >= 3, "the failed read also grew: {freed:?}");
+    assert_eq!(freed.blocks_containing_canary, 0, "{freed:?}");
 }
 
 #[test]
 fn a_read_past_the_bound_wipes_all_bytes_already_read() {
-    let observed = probe::Probe::start();
-    let error = super::read_bounded(
-        &mut ReadThen {
-            left: super::MAX + 1,
-            fail: false,
-        },
-        0,
-        "/over-bound",
-        watch,
-    )
-    .err()
-    .expect("the reader is refused at the bound");
-    assert_eq!(error.kind, SecretErrorKind::Invalid);
-    drop(error);
-    observed.finish().assert_wiped(&["file bytes"]);
+    let mut kind = None;
+    let freed = WATCH.armed(CANARY, || {
+        let error = read_bounded(&mut Canary::of(MAX + 1, false), 0, "/over-bound")
+            .err()
+            .expect("the reader is refused at the bound");
+        kind = Some(error.kind);
+    });
+    assert_eq!(kind, Some(SecretErrorKind::Invalid));
+    assert_eq!(freed.blocks_containing_canary, 0, "{freed:?}");
+}
+
+/// A file that keeps its stated length is read straight into ONE allocation (no read chunk, no regrowth).
+#[test]
+fn a_stated_length_reads_into_one_buffer() {
+    let mut got = None;
+    let freed = WATCH.armed_here(b"", || {
+        got = Some(read_bounded(
+            &mut Canary::of(20_000, false),
+            20_000,
+            "/p/one",
+        ));
+    });
+    assert_eq!(freed.allocs, 1, "one buffer held the bytes: {freed:?}");
+    assert_eq!(got.expect("ran").expect("resolves").len(), 20_000);
 }
