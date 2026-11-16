@@ -15,7 +15,7 @@ use busbar_plugin_abi::fail::Fail;
 use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Reply, Writer};
+use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 use busbar_plugin_abi::{secret, Secret};
 
 /// The JSON Schema of this plugin's own instance settings: none (an empty object). Core validates the bag
@@ -67,7 +67,8 @@ impl Open for File {
 
 impl Secret for File {
     async fn resolve(&self, _h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
-        let path = reference.with(|bytes| crate::reference(bytes).map(Cow::into_owned))?;
+        let path =
+            reference.with(|request| crate::reference(settings(request)).map(Cow::into_owned))?;
         let material = crate::resolve_path(&path)?;
         let mut reply = Reply::with_capacity(material.len() + 64);
         reply.put(secret::tag::VALUE, &material)?;
@@ -76,3 +77,14 @@ impl Secret for File {
 }
 
 busbar_plugin_abi::plugin!(Secret, File);
+
+/// The reference's `settings` object inside a resolve request: the request is one CONFIG record whose body is
+/// the object (IF 8.2, the loader's `encode_reference`), not the bare object. No leading CONFIG record is no
+/// settings at all, which the callers refuse (fail-closed).
+fn settings(request: &[u8]) -> &[u8] {
+    Records::new(request)
+        .next()
+        .and_then(Result::ok)
+        .filter(|rec| rec.tag == tag::CONFIG)
+        .map_or(&b""[..], |rec| rec.body)
+}
