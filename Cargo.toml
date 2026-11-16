@@ -58,8 +58,8 @@ large_stack_arrays = "deny"
 large_futures = "deny"
 
 [workspace.dependencies]
-busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar.git", rev = "7026828c8858b528c13ecfafd630daa46b38a65b" }
-busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar.git", rev = "7026828c8858b528c13ecfafd630daa46b38a65b" }
+busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar.git", rev = "b2faea08ba8bdb75c58f58f2f088e61080cc7e43" }
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar.git", rev = "b2faea08ba8bdb75c58f58f2f088e61080cc7e43" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -164,7 +164,7 @@ ulid = "1"
 # serde_yaml-compatibility options, and a patch is effective only at the consuming workspace root.
 [patch.'https://github.com/GetBusbar/busbar']
 # The one crypto backend busbar-crypto names by URL, taken from the same core commit as the pin.
-busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar.git", rev = "7026828c8858b528c13ecfafd630daa46b38a65b" }
+busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar.git", rev = "b2faea08ba8bdb75c58f58f2f088e61080cc7e43" }
 
 [patch.crates-io]
 # Dependency patches are effective only at the consuming workspace root.
