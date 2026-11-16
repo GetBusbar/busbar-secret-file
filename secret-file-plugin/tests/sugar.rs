@@ -5,13 +5,13 @@
 
 use busbar_contract::abi::mechanism::door::{REWRITE_SUGAR, REWRITE_SUGAR_NAMES};
 use busbar_contract::abi::mechanism::rendering::read;
-use busbar_plugin_loader::dispatch::LinkedRow;
+use busbar_plugin_test::rendering_of;
 
 /// The rewrites the linked door's Statement states, `(class, from, to)`.
 fn rewrites() -> Vec<(u32, String, String)> {
-    let row =
-        LinkedRow::of(busbar_secret_file::door).expect("the linked door states its Statement");
-    read(&row.statement)
+    let statement =
+        rendering_of(busbar_secret_file::door).expect("the linked door states its Statement");
+    read(&statement)
         .expect("the Statement rendering reads back")
         .rewrites
 }

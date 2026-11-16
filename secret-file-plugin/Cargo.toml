@@ -30,12 +30,17 @@ busbar-contract = { workspace = true }
 [dev-dependencies]
 # The conformance test opens this crate's own cdylib WITH its dropped-in door on (see `[features]`).
 busbar-secret-file-plugin = { path = ".", features = ["dropped-in"] }
-# The conformance test loads the built cdylib and the linked door over the REAL loader — dev-only,
-# never in the shipped artifact. Same pinned rev, so one busbar source resolves.
+# THE PLUGIN TEST FACADE (SDK-SAFE-TEST-HOST): load and drive the door with no `unsafe`. Dev-only,
+# never in the shipped artifact; same pinned rev, so one busbar source resolves.
+busbar-plugin-test = { workspace = true }
+# `test_caller_binding`, the caller binding a facade `Host` is built on (the facade leaves the
+# contract's `test-seal` to the repository's own dev-dependencies).
+busbar-contract = { workspace = true, features = ["test-seal"] }
+# NOT YET PORTED (no SDK row yet): conformance.rs, unopened_resolve.rs, declares.rs and
+# root_linked_sources.rs still drive the loader directly. This row goes with their port.
 busbar-plugin-loader = { workspace = true , features = ["test-support"] }
 serde_json = { workspace = true }
 
-busbar-contract = { workspace = true, features = ["test-seal"] }
 [lints]
 workspace = true
 
