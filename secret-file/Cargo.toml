@@ -5,23 +5,23 @@ version = "1.6.0"
 publish = false            # linked into busbar at a pinned rev, or shipped as a signed tarball; never to crates.io
 edition = "2021"
 rust-version.workspace = true
-description = "The file secret source for busbar's kind:secret plugin family, on the secret kind's memory ABI: `{ file: /path }` resolves to the file's bytes, untouched, fail-closed."
+description = "The file secret source for busbar's kind:secret plugin family, on the MIN-3 SDK: `{ file: /path }` resolves to the file's bytes, untouched, fail-closed."
 license = "Apache-2.0"
 # Owner-provided caller-scan test data; no native library is linked.
 links = "busbar-source-scan-busbar-secret-file"
 
 [lib]
-# rlib only: the logic and its door. A build that LINKS this crate registers `door::door` as its
-# row (no symbol is exported from here); the dropped-in cdylib is `busbar-secret-file-plugin`
-# (same repo), which exports the same door as `busbar_plugin_door`.
+# rlib only: the logic and `PLUGIN`. A build that LINKS this crate registers `&PLUGIN` as its row (no
+# symbol is exported from here); the dropped-in cdylib is `busbar-secret-file-plugin` (same repo),
+# which exports the same header as `busbar_plugin` (`export!`).
 crate-type = ["rlib"]
 
 [dependencies]
-# The ONE busbar crate a plugin names (#40: contract only), pinned by git rev to `.busbar-ref`.
-busbar-contract = { workspace = true }
+# The ONE busbar crate a plugin names: the MIN-3 SDK (IF §15 rule 1), pinned by git rev to `.busbar-ref`.
+busbar-plugin-abi = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# The read buffer is wiped on every path but the one that hands the bytes back (THE DESIGN §6).
+# The read buffer is wiped on every path but the one that hands the bytes back.
 zeroize = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -33,7 +33,8 @@ workspace = true
 
 [dev-dependencies]
 jsonschema = { workspace = true }
-busbar-contract = { workspace = true, features = ["test-seal"] }
+# The safe test host (rule 1b: the only busbar dev-dependency): `Watch`, the wipe-checking allocator.
+busbar-plugin-test = { workspace = true }
 
 # Owner test sources consumed only by the assembly test harness.
 [package.metadata.busbar.test-sources]
