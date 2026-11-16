@@ -5,48 +5,34 @@ version = "1.6.0"
 publish = false            # first-party signed cdylib, shipped as a packed/signed tarball, not to crates.io
 edition = "2021"
 rust-version.workspace = true
-description = "The file secret source as a droppable busbar plugin: a cdylib exporting the secret kind's door. Drop it in the plugins folder and reference secrets as { file: /path }."
+description = "The file secret source as a droppable busbar plugin: a cdylib exporting the secret kind's header. Drop it in the plugins folder and reference secrets as { file: /path }."
 license = "Apache-2.0"
 
 [lib]
-# cdylib: the DROPPED-IN door, exporting `busbar_plugin_door`.
-# rlib: what `cargo test` links, and what the conformance test depends on to have the cdylib built.
+# cdylib: the DROPPED-IN image, exporting `busbar_plugin`.
+# rlib: what the tests link.
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# THE DROPPED-IN DOOR: `export_door!` emits the one C symbol `busbar_plugin_door`, and ONLY the
-# dropped-in cdylib may export it (compiled in = dropped in, one table: a busbar build that links
-# this crate as a row, alone or beside others, must carry no door symbol, or two doors in one
-# binary multiply define it under `lto = "fat"`). OFF by default; the dropped-in artifact is built
-# `cargo build --release -p busbar-secret-file-plugin --features dropped-in`, and `cargo test` names this crate
-# below with it on so the cdylib the conformance test opens carries the door.
+# THE DROPPED-IN EXPORT: `export!` emits the one C symbol `busbar_plugin`, and ONLY the dropped-in
+# cdylib may export it (compiled in = dropped in, one table: a busbar build that links this crate as a
+# row, alone or beside others, must carry no export symbol, or two headers in one binary multiply
+# define it under `lto = "fat"`). OFF by default; the dropped-in artifact is the release lib of this
+# package with `--features dropped-in`, produced in its own CI step with no dev units (IF §14, §15.11).
 dropped-in = []
 
 [dependencies]
-# THE LOGIC, same repo: its `door::door` is the door this image exports.
+# THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-secret-file = { path = "../secret-file" }
-busbar-contract = { workspace = true }
+busbar-plugin-abi = { workspace = true }
 
 [dev-dependencies]
-# The conformance test opens this crate's own cdylib WITH its dropped-in door on (see `[features]`).
-busbar-secret-file-plugin = { path = ".", features = ["dropped-in"] }
-# THE PLUGIN TEST FACADE (SDK-SAFE-TEST-HOST): load and drive the door with no `unsafe`. Dev-only,
-# never in the shipped artifact; same pinned rev, so one busbar source resolves.
+# The conformance suites (IF §14) and the R131 scan: the only busbar dev-dependency (rule 1b).
 busbar-plugin-test = { workspace = true }
-# `test_caller_binding`, the caller binding a facade `Host` is built on (the facade leaves the
-# contract's `test-seal` to the repository's own dev-dependencies).
-busbar-contract = { workspace = true, features = ["test-seal"] }
-# NOT YET PORTED (no SDK row yet): conformance.rs, unopened_resolve.rs, declares.rs and
-# root_linked_sources.rs still drive the loader directly. This row goes with their port.
-busbar-plugin-loader = { workspace = true , features = ["test-support"] }
 serde_json = { workspace = true }
 
 [lints]
 workspace = true
 
 [package.metadata.busbar.test-artifacts]
-cdylib = ["BUSBAR_TEST_SECRET_FILE_CDYLIB"]
-
-[[bench]]
-name = "resolve"
-harness = false
+cdylib = ["BUSBAR_PLUGIN_CDYLIB"]

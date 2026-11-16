@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE `file` SECRET SOURCE for busbar's `kind: secret` plugin family, on the secret kind's memory
-//! ABI (`busbar_contract::abi::secret`). This crate is the LOGIC and its door ([`door::door`]); the
-//! dropped-in `cdylib` is the sibling `busbar-secret-file-plugin` crate, which exports the same door
-//! as `busbar_plugin_door`.
+//! THE `file` SECRET SOURCE for busbar's `kind: secret` plugin family, on the MIN-3 SDK (`busbar-plugin-abi`).
+//! This crate is the LOGIC and its header ([`PLUGIN`], from `plugin!`); the dropped-in `cdylib` is the sibling
+//! `busbar-secret-file-plugin` crate, which exports the same header as `busbar_plugin` (`export!`).
 
-#![cfg_attr(not(test), forbid(unsafe_code))]
+#![forbid(unsafe_code)]
 
 use std::borrow::Cow;
 
-use busbar_contract::abi::mechanism::check::HARD_MAX_BYTES;
-use busbar_contract::abi::sdk::cred::Held;
-use busbar_contract::secret::{SecretErrorKind, SecretModuleError, SecretResult};
+use zeroize::Zeroizing;
+
+mod migrate;
+mod refusal;
+
+pub(crate) use refusal::{Held, SecretErrorKind, SecretModuleError, SecretResult};
 
 // busbar:request-path
 #[cfg_attr(
@@ -39,20 +41,16 @@ pub(crate) const WORD: &str = "file";
 /// The settings key the sugar's value lands under (`{ file: X }` → `settings.path`).
 pub(crate) const KEY: &str = "path";
 
-/// Where a reference names its value, as a refusal of instance settings says it (the SDK's
-/// `takes_no_settings`, at `validate`, `open` and `refresh` alike).
-pub(crate) const NAMES: &str = "file in its own settings.path";
-
-/// The plugin's name (the manifest name).
-pub const NAME: &str = "busbar-secret-file";
-
 /// The plugin's `declares` section (its `declares.json`), as a linked build reads it beside a
 /// dropped-in copy's signed one: this source reads the disk (`"disk": true`), so the host resolves
 /// it only at config time, on its bounded disk lane.
 pub const DECLARES: &str = include_str!("../declares.json");
 
-/// The most bytes one secret may answer: the secret kind's answer bound (busbar-contract
-/// `abi/mechanism/check.rs`), which the read refuses itself so the refusal names the path.
+/// The most bytes one secret may answer: a reply is capped at 16 MiB (the SDK's `Reply`), less its record
+/// head and padding. The read refuses a larger file itself so the refusal names the path.
+pub(crate) const HARD_MAX_BYTES: u64 = (16 << 20) - 64;
+
+/// [`HARD_MAX_BYTES`] as a length.
 const MAX: usize = HARD_MAX_BYTES as usize;
 
 /// `path` as a refusal names it: control characters (a kept newline, a CR, an ESC) escaped, so
@@ -113,9 +111,8 @@ fn not_regular(md: &std::fs::Metadata) -> std::io::Error {
 /// Read `path` whole (like `std::fs::read`), once the OPENED handle is a regular
 /// file (its `fstat`, not whatever the path named before the open). A path that already names
 /// something else (a directory, a device node, a fifo) is refused before it is opened, so an
-/// unopenable one reads as what it is, not DENIED, and no device driver sees an open. `seen`
-/// observes each buffer holding file bytes ([`read_bounded`]).
-fn read_file(path: &str, seen: impl FnMut(&[u8])) -> SecretResult<Held<Vec<u8>>> {
+/// unopenable one reads as what it is, not DENIED, and no device driver sees an open.
+fn read_file(path: &str) -> SecretResult<Held> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     if let Some(md) = std::fs::metadata(path).ok().filter(|md| !md.is_file()) {
         return Err(io(not_regular(&md)));
@@ -135,7 +132,7 @@ fn read_file(path: &str, seen: impl FnMut(&[u8])) -> SecretResult<Held<Vec<u8>>>
     if md.len() > HARD_MAX_BYTES {
         return Err(over_bound(path));
     }
-    read_bounded(&mut file, md.len(), path, seen)
+    read_bounded(&mut file, md.len(), path)
 }
 
 /// The least a buffer grows by once a reader outruns the length it stated.
@@ -145,47 +142,50 @@ const GROW: usize = 8192;
 /// handle stated. It sizes the ONE buffer the bytes are read straight into, plus the byte the
 /// end-of-file read lands in; a reader may yield more or fewer bytes than it. There is no separate
 /// read chunk: a file that keeps its stated length is read into exactly one zeroizing allocation
-/// and copied nowhere. `seen` is shown every buffer that holds file bytes, as it holds them (the
-/// wipe tests' probe; [`resolve_path`]'s callers pass a no-op).
-fn read_bounded(
-    r: &mut impl std::io::Read,
-    hint: u64,
-    path: &str,
-    mut seen: impl FnMut(&[u8]),
-) -> SecretResult<Held<Vec<u8>>> {
-    use busbar_contract::secure::{SecureVec, Tail};
-
+/// and copied nowhere. A reader that outruns it moves its live bytes into a fresh, larger block and
+/// wipes the old one whole, so no generation of the buffer is freed holding file bytes.
+fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResult<Held> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     let overflow = |_| io(std::io::ErrorKind::OutOfMemory.into());
 
-    // One zeroed allocation of the stated length plus the byte the end-of-file read lands in: a
-    // reader that keeps its stated length is read straight into it and copied nowhere. A reader
-    // that outruns it grows the secure buffer, which moves only the live bytes into a fresh zeroed
-    // block and wipes the old one (LINT-RULES LR-117).
-    let len = usize::try_from(hint).unwrap_or(MAX).saturating_add(1);
-    let mut buf = SecureVec::with_capacity(len).map_err(overflow)?;
+    // The stated length plus the byte the end-of-file read lands in, never past the bound's own
+    // `MAX + 1` (room enough to see a reader run past it).
+    let first = usize::try_from(hint)
+        .unwrap_or(MAX)
+        .saturating_add(1)
+        .min(MAX + 1);
+    let mut buf = Zeroizing::new(Vec::new());
+    buf.try_reserve_exact(first).map_err(overflow)?;
     loop {
-        // `MAX + 1` is room enough to see a reader run past the bound.
-        let room = (buf.capacity() - buf.len())
-            .max(GROW)
-            .min(MAX + 1 - buf.len());
-        let n = match buf
-            .read_into(room, Tail::Wipe, |lent| r.read(lent))
-            .map_err(overflow)?
-        {
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            r => r.map_err(io)?,
+        let len = buf.len();
+        if buf.capacity() == len {
+            let bigger = len.saturating_mul(2).max(len + GROW).min(MAX + 1);
+            let mut next = Zeroizing::new(Vec::new());
+            next.try_reserve_exact(bigger).map_err(overflow)?;
+            next.extend_from_slice(&buf);
+            // The old block is wiped, whole capacity, as this assignment drops it.
+            buf = next;
+        }
+        let room = (buf.capacity() - len).min(MAX + 1 - len);
+        buf.resize(len + room, 0);
+        let n = match r.read(&mut buf[len..]) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                buf.truncate(len);
+                continue;
+            }
+            Err(e) => return Err(io(e)),
+            Ok(n) => n,
         };
+        buf.truncate(len + n);
         if n == 0 {
             break;
         }
-        seen(buf.as_slice());
         if buf.len() > MAX {
             return Err(over_bound(path));
         }
     }
     // Only the length shrinks: the capacity past it holds zeros, and the `Held` wipes all of it.
-    Ok(Held::new(buf.into_vec()))
+    Ok(Held::new(std::mem::take(&mut *buf)))
 }
 
 /// The refusal an I/O error reads as: its code, and a text naming the path and the cause.
@@ -228,15 +228,13 @@ fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
 /// is a missing or blank `path` or a reference naming any setting but `path`. The text names the
 /// path, never the content.
 #[cfg(test)]
-pub(crate) fn resolve(
-    settings: &serde_json::Map<String, serde_json::Value>,
-) -> SecretResult<Held<Vec<u8>>> {
+pub(crate) fn resolve(settings: &serde_json::Map<String, serde_json::Value>) -> SecretResult<Held> {
     let path = reference_path(settings)?;
-    resolve_path(path, |_| ())
+    resolve_path(path)
 }
 
 /// The path a reference's raw settings bytes name, judged exactly as
-/// [`busbar_contract::abi::sdk::secret::settings_of`] then [`reference_path`] judge them.
+/// [`settings_of`] then [`reference_path`] judge them.
 ///
 /// The common shape, `{"path":"P"}`, is read straight off the bytes by serde_json's own parser
 /// into a path borrowed from them: no map, no key or value `String`, nothing copied (an escaped
@@ -245,7 +243,7 @@ pub(crate) fn resolve(
 /// text are theirs, byte for byte.
 ///
 /// # Errors
-/// As [`settings_of`](busbar_contract::abi::sdk::secret::settings_of) and [`reference_path`].
+/// As [`settings_of`] and [`reference_path`].
 pub(crate) fn reference(bytes: &[u8]) -> SecretResult<Cow<'_, str>> {
     if let Some(path) = sole_path(bytes) {
         if path.trim().is_empty() {
@@ -253,7 +251,7 @@ pub(crate) fn reference(bytes: &[u8]) -> SecretResult<Cow<'_, str>> {
         }
         return Ok(path);
     }
-    let settings = busbar_contract::abi::sdk::secret::settings_of(bytes)?;
+    let settings = settings_of(bytes)?;
     reference_path(&settings).map(|p| Cow::Owned(p.to_owned()))
 }
 
@@ -327,6 +325,26 @@ fn sole_path(bytes: &[u8]) -> Option<Cow<'_, str>> {
     Some(path)
 }
 
+/// A settings object read as JSON: no bytes at all are no settings, and anything that is not an object is
+/// INVALID (the text says why).
+///
+/// # Errors
+/// Malformed JSON, or a JSON value that is not an object.
+pub(crate) fn settings_of(
+    bytes: &[u8],
+) -> SecretResult<serde_json::Map<String, serde_json::Value>> {
+    if bytes.is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    match serde_json::from_slice::<serde_json::Value>(bytes) {
+        Ok(serde_json::Value::Object(map)) => Ok(map),
+        Ok(_) => Err(SecretModuleError::invalid(
+            "settings: must be a JSON object",
+        )),
+        Err(e) => Err(SecretModuleError::invalid(format!("settings: {e}"))),
+    }
+}
+
 /// The refusal of a reference with no (or a blank, or a non-string) `settings.path`.
 fn missing_path() -> SecretModuleError {
     SecretModuleError::invalid(
@@ -352,8 +370,8 @@ pub(crate) fn reference_path(
 }
 
 /// Read the file `path` names, refusing an empty one (the resolve after the reference is judged).
-pub(crate) fn resolve_path(path: &str, seen: impl FnMut(&[u8])) -> SecretResult<Held<Vec<u8>>> {
-    match read_file(path, seen) {
+pub(crate) fn resolve_path(path: &str) -> SecretResult<Held> {
+    match read_file(path) {
         Ok(bytes) if bytes.is_empty() => Err(SecretModuleError::invalid(format!(
             "secret file:{} resolved to an EMPTY file; a secret must be non-empty \
              (fail-closed)",
@@ -372,5 +390,10 @@ mod tests;
 #[path = "tests/wiping_tests.rs"]
 mod wiping_tests;
 
-/// The plugin ABI entry and generated registration constant.
-pub use door::{door, MACRO_DOOR};
+#[cfg(test)]
+#[path = "tests/schema_tests.rs"]
+mod schema_tests;
+
+/// The plugin header: the kind trait, its describe and the stamp (`plugin!`), which the linked build registers
+/// and the dropped-in cdylib exports.
+pub use door::PLUGIN;
