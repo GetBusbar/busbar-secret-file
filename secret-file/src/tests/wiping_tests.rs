@@ -68,10 +68,7 @@ fn a_resolved_file_is_wiped_before_it_is_freed() {
     let mut resolved = None;
     let freed = WATCH.armed(CANARY, || {
         let held = resolve_path(&path).expect("the file resolves");
-        assert!(
-            held == Held::new(CANARY.to_vec()),
-            "the actual file resolves"
-        );
+        assert!(held.as_slice() == CANARY, "the actual file resolves");
         resolved = Some(held.len());
         drop(held);
     });
