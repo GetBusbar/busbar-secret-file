@@ -79,3 +79,31 @@ fn a_setting_is_refused_as_config() {
         MigrateExpect::Refused(refused::R_CONFIG),
     );
 }
+
+#[test]
+fn native_resolve_refuses_an_empty_path_without_backend_io() {
+    use busbar_plugin_test::suites::harness::Harness;
+    use busbar_plugin_test::{CallCx, PortError};
+    use std::time::{Duration, Instant};
+
+    let harness = Harness::admit(&PLUGIN, FakeNeeds::new()).expect("native secret admission");
+    let port = harness
+        .open_secret("file-native", b"{}")
+        .expect("native open");
+    let result = harness.block_on(port.resolve(
+        CallCx {
+            deadline: Instant::now() + Duration::from_secs(10),
+            request_id: 1,
+            stack: Default::default(),
+        },
+        br#"{"path":""}"#,
+    ));
+    assert!(matches!(
+        result,
+        Err(PortError::Refused {
+            code: refused::R_INVALID,
+            ..
+        })
+    ));
+    assert!(harness.seen().is_empty());
+}

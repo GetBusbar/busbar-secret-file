@@ -32,10 +32,15 @@ fn path(p: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
 fn a_file_resolves_byte_for_byte_untrimmed() {
     let p = temp_path("ok");
     std::fs::write(&p, b"file-secret\n").unwrap();
-    assert!(resolve(&path(&p)).expect("resolves") == Held::new(b"file-secret\n".to_vec()));
+    let shared: busbar_plugin_abi::secure::SecureVec = resolve(&path(&p)).expect("resolves");
+    assert_eq!(shared.as_slice(), b"file-secret\n");
+    assert_eq!(
+        resolve(&path(&p)).expect("resolves").as_slice(),
+        b"file-secret\n"
+    );
     std::fs::write(&p, [0u8, 0xff, 0x10]).unwrap();
     assert!(
-        resolve(&path(&p)).expect("resolves") == Held::new(vec![0u8, 0xff, 0x10]),
+        resolve(&path(&p)).expect("resolves").as_slice() == [0u8, 0xff, 0x10],
         "binary keeps resolving"
     );
     let _ = std::fs::remove_file(&p);
@@ -58,8 +63,10 @@ fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     std::fs::write(&p, b" \n\t").unwrap();
     assert!(
-        resolve(&path(&p)).expect("a blank file resolves, as in 1.5.5")
-            == Held::new(b" \n\t".to_vec())
+        resolve(&path(&p))
+            .expect("a blank file resolves, as in 1.5.5")
+            .as_slice()
+            == b" \n\t"
     );
     let _ = std::fs::remove_file(&p);
 }
@@ -84,7 +91,7 @@ fn a_large_file_resolves_whole_as_1_5_5_read_it() {
         .map(|i| b'a' + (i % 26) as u8)
         .collect();
     std::fs::write(&p, &large).unwrap();
-    assert!(resolve(&path(&p)).expect("resolves") == Held::new(large));
+    assert_eq!(resolve(&path(&p)).expect("resolves").as_slice(), large);
     let _ = std::fs::remove_file(&p);
 }
 
@@ -133,7 +140,7 @@ fn a_file_at_the_answer_bound_resolves_whole() {
     let got = got.expect("a file at the bound resolves");
     assert_eq!(got.len() as u64, HARD_MAX_BYTES);
     assert!(
-        got == Held::new(vec![0_u8; got.len()]),
+        got.as_slice() == vec![0_u8; got.len()],
         "the file's bytes, whole"
     );
 }
@@ -188,7 +195,10 @@ fn a_symlink_to_a_regular_file_still_resolves() {
     let (target, link) = (temp_path("target"), temp_path("link"));
     std::fs::write(&target, b"via-link").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    assert!(resolve(&path(&link)).expect("resolves") == Held::new(b"via-link".to_vec()));
+    assert_eq!(
+        resolve(&path(&link)).expect("resolves").as_slice(),
+        b"via-link"
+    );
     let _ = std::fs::remove_file(&link);
     let _ = std::fs::remove_file(&target);
 }
@@ -334,7 +344,7 @@ fn a_file_longer_than_its_stated_length_resolves_whole() {
         expected.len(),
         "resolved whole, nothing dropped"
     );
-    assert!(read == Held::new(expected), "resolved byte for byte");
+    assert_eq!(read.as_slice(), expected, "resolved byte for byte");
 }
 
 /// The refusal names the path ONCE (before `cannot resolve: `), not again in the cause (sibling
@@ -499,7 +509,7 @@ fn an_interrupted_read_is_retried_and_resolves_whole() {
         interrupt_next: true,
     };
     let got = read_bounded(&mut r, 0, "/p/eintr").expect("resolves");
-    assert!(got == Held::new(b"interrupted-secret".to_vec()));
+    assert_eq!(got.as_slice(), b"interrupted-secret");
 }
 
 /// A reader yielding `left` copies of one byte, in whatever sizes it is asked for, then either the
@@ -551,7 +561,7 @@ fn a_reader_at_the_bound_mid_read_resolves_whole() {
     };
     let got = read_bounded(&mut r, 0, "/p/at").expect("resolves");
     assert_eq!(got.len(), MAX);
-    assert!(got == Held::new(vec![b'q'; MAX]));
+    assert_eq!(got.as_slice(), vec![b'q'; MAX]);
 }
 
 /// An I/O error after some bytes is refused with the io text, kind by [`io_refusal`].
@@ -588,7 +598,7 @@ fn a_reader_longer_than_its_hint_grows_and_resolves_whole() {
     }
     let got = read_bounded(&mut Slice(&data), 10, "/p/grow").expect("resolves");
     assert_eq!(got.len(), data.len());
-    assert!(got == Held::new(data));
+    assert_eq!(got.as_slice(), data);
 }
 
 #[test]
@@ -726,7 +736,7 @@ fn a_non_blank_path_is_opened_untrimmed() {
     std::fs::write(dir.join("key"), b"trimmed").unwrap();
     let got = resolve(&path(&spaced));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(got.expect("resolves") == Held::new(b"spaced".to_vec()));
+    assert_eq!(got.expect("resolves").as_slice(), b"spaced");
 }
 
 /// The map-free reading of a reference's raw settings answers exactly what the SDK's map then
