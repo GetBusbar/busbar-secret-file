@@ -32,6 +32,8 @@ fn path(p: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
 fn a_file_resolves_byte_for_byte_untrimmed() {
     let p = temp_path("ok");
     std::fs::write(&p, b"file-secret\n").unwrap();
+    let shared: busbar_plugin_abi::secure::SecureVec = resolve(&path(&p)).expect("resolves");
+    assert_eq!(shared.as_slice(), b"file-secret\n");
     assert!(resolve(&path(&p)).expect("resolves") == Held::new(b"file-secret\n".to_vec()));
     std::fs::write(&p, [0u8, 0xff, 0x10]).unwrap();
     assert!(
