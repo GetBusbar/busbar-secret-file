@@ -9,12 +9,12 @@
 
 use std::borrow::Cow;
 
-use zeroize::Zeroizing;
+use busbar_plugin_abi::secure::{SecureVec, Tail};
 
 mod migrate;
 mod refusal;
 
-pub(crate) use refusal::{Held, SecretErrorKind, SecretModuleError, SecretResult};
+pub(crate) use refusal::{SecretErrorKind, SecretModuleError, SecretResult};
 
 // busbar:request-path
 #[cfg_attr(
@@ -112,7 +112,7 @@ fn not_regular(md: &std::fs::Metadata) -> std::io::Error {
 /// file (its `fstat`, not whatever the path named before the open). A path that already names
 /// something else (a directory, a device node, a fifo) is refused before it is opened, so an
 /// unopenable one reads as what it is, not DENIED, and no device driver sees an open.
-fn read_file(path: &str) -> SecretResult<Held> {
+fn read_file(path: &str) -> SecretResult<SecureVec> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     if let Some(md) = std::fs::metadata(path).ok().filter(|md| !md.is_file()) {
         return Err(io(not_regular(&md)));
@@ -144,7 +144,7 @@ const GROW: usize = 8192;
 /// read chunk: a file that keeps its stated length is read into exactly one zeroizing allocation
 /// and copied nowhere. A reader that outruns it moves its live bytes into a fresh, larger block and
 /// wipes the old one whole, so no generation of the buffer is freed holding file bytes.
-fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResult<Held> {
+fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResult<SecureVec> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     let overflow = |_| io(std::io::ErrorKind::OutOfMemory.into());
 
@@ -154,29 +154,19 @@ fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResu
         .unwrap_or(MAX)
         .saturating_add(1)
         .min(MAX + 1);
-    let mut buf = Zeroizing::new(Vec::new());
-    buf.try_reserve_exact(first).map_err(overflow)?;
+    let mut buf = SecureVec::with_capacity(first).map_err(overflow)?;
     loop {
         let len = buf.len();
-        if buf.capacity() == len {
-            let bigger = len.saturating_mul(2).max(len + GROW).min(MAX + 1);
-            let mut next = Zeroizing::new(Vec::new());
-            next.try_reserve_exact(bigger).map_err(overflow)?;
-            next.extend_from_slice(&buf);
-            // The old block is wiped, whole capacity, as this assignment drops it.
-            buf = next;
-        }
-        let room = (buf.capacity() - len).min(MAX + 1 - len);
-        buf.resize(len + room, 0);
-        let n = match r.read(&mut buf[len..]) {
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
-                buf.truncate(len);
-                continue;
-            }
+        let available = buf.capacity() - len;
+        let room = if available == 0 { GROW } else { available }.min(MAX + 1 - len);
+        let n = match buf
+            .read_into(room, Tail::Wipe, |lent| r.read(lent))
+            .map_err(overflow)?
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(io(e)),
             Ok(n) => n,
         };
-        buf.truncate(len + n);
         if n == 0 {
             break;
         }
@@ -184,8 +174,7 @@ fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResu
             return Err(over_bound(path));
         }
     }
-    // Only the length shrinks: the capacity past it holds zeros, and the `Held` wipes all of it.
-    Ok(Held::new(std::mem::take(&mut *buf)))
+    Ok(buf)
 }
 
 /// The refusal an I/O error reads as: its code, and a text naming the path and the cause.
@@ -220,15 +209,17 @@ fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
     SecretModuleError::new(kind, format!("secret file:{path} cannot resolve: {e}"))
 }
 
-/// Resolve `settings` (`{ path: PATH }`) to the file's bytes, untouched, in a zeroizing [`Held`]
-/// (no getter: it reaches the host only through the SDK's `resolve` answer).
+/// Resolve `settings` (`{ path: PATH }`) to the file's bytes, untouched, in a [`SecureVec`]
+/// (the host receives the value through the SDK's `resolve` answer).
 ///
 /// # Errors
 /// Fail-closed: a missing, unreadable, empty, non-regular or over-bound file is refused, and so
 /// is a missing or blank `path` or a reference naming any setting but `path`. The text names the
 /// path, never the content.
 #[cfg(test)]
-pub(crate) fn resolve(settings: &serde_json::Map<String, serde_json::Value>) -> SecretResult<Held> {
+pub(crate) fn resolve(
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> SecretResult<SecureVec> {
     let path = reference_path(settings)?;
     resolve_path(path)
 }
@@ -370,7 +361,7 @@ pub(crate) fn reference_path(
 }
 
 /// Read the file `path` names, refusing an empty one (the resolve after the reference is judged).
-pub(crate) fn resolve_path(path: &str) -> SecretResult<Held> {
+pub(crate) fn resolve_path(path: &str) -> SecretResult<SecureVec> {
     match read_file(path) {
         Ok(bytes) if bytes.is_empty() => Err(SecretModuleError::invalid(format!(
             "secret file:{} resolved to an EMPTY file; a secret must be non-empty \

@@ -4,10 +4,7 @@
 //! The refusal a read gives and the wiped value it returns, in this plugin's own terms; each maps to
 //! one SDK [`Fail`] and one [`Reply`](busbar_plugin_abi::records::Reply) record at the edge (`door`).
 
-use std::ops::Deref;
-
 use busbar_plugin_abi::fail::{failed, refused, Fail};
-use zeroize::Zeroizing;
 
 /// What a read refused as. The code core sees is [`Fail`]'s; core alone decides whether to retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,34 +50,5 @@ impl From<SecretModuleError> for Fail {
             SecretErrorKind::Invalid => Fail::refused_because(refused::R_INVALID, e.message),
             SecretErrorKind::Unavailable => Fail::failed_because(failed::F_UNAVAILABLE, e.message),
         }
-    }
-}
-
-/// A resolved file's bytes, in one allocation that is wiped, whole capacity, when it drops. It has no
-/// getter and no `Debug` of its content: the bytes reach the host only as the answer's VALUE record.
-pub(crate) struct Held(Zeroizing<Vec<u8>>);
-
-impl Held {
-    pub(crate) fn new(bytes: Vec<u8>) -> Self {
-        Self(Zeroizing::new(bytes))
-    }
-}
-
-impl Deref for Held {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl PartialEq for Held {
-    fn eq(&self, other: &Self) -> bool {
-        self.0[..] == other.0[..]
-    }
-}
-
-impl std::fmt::Debug for Held {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Held(..)")
     }
 }
