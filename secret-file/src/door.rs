@@ -77,7 +77,7 @@ impl Secret for File {
     }
 }
 
-busbar_plugin_abi::plugin!(Secret, File);
+busbar_plugin_abi::plugin!(Secret, File, former_names: "file");
 
 /// The reference's `settings` object inside a resolve request: the request is one CONFIG record whose body is
 /// the object (IF 8.2, the loader's `encode_reference`), not the bare object. No leading CONFIG record is no
