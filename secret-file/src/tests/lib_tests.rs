@@ -52,7 +52,7 @@ fn a_file_resolves_byte_for_byte_untrimmed() {
 fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
     let p = temp_path("empty");
     std::fs::write(&p, b"").unwrap();
-    let e = resolve(&path(&p)).err().expect("refused");
+    let e = resolve(&path(&p)).expect_err("refused");
     let d = p.display();
     assert_eq!(
         e.message,
@@ -74,7 +74,7 @@ fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
 #[test]
 fn a_missing_file_is_not_found_naming_the_path() {
     let p = temp_path("missing");
-    let e = resolve(&path(&p)).err().expect("refused");
+    let e = resolve(&path(&p)).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::NotFound);
     assert!(
         e.message
@@ -98,7 +98,7 @@ fn a_large_file_resolves_whole_as_1_5_5_read_it() {
 #[cfg(unix)]
 #[test]
 fn a_device_node_is_refused_and_never_read() {
-    let e = read_file("/dev/zero").err().expect("refused");
+    let e = read_file("/dev/zero").expect_err("refused");
     assert_eq!(
         e.message,
         "secret file:/dev/zero cannot resolve: the path is not a regular file (it is a device \
@@ -122,7 +122,7 @@ fn a_file_above_the_answer_bound_is_refused_naming_the_path() {
     let f = std::fs::File::create(&p).unwrap();
     f.set_len(HARD_MAX_BYTES + 1).unwrap();
     drop(f);
-    let e = resolve(&path(&p)).err().expect("refused");
+    let e = resolve(&path(&p)).expect_err("refused");
     std::fs::remove_file(&p).ok();
     assert_eq!(e.message, over_bound_text(&p.display().to_string()));
     assert_eq!(e.kind, SecretErrorKind::Invalid);
@@ -178,7 +178,7 @@ fn a_fifo_is_refused_at_once_never_waited_on() {
 fn a_directory_is_refused_as_not_a_regular_file() {
     let d = temp_path("dir");
     std::fs::create_dir_all(&d).unwrap();
-    let e = resolve(&path(&d)).err().expect("refused");
+    let e = resolve(&path(&d)).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert!(
         e.message
@@ -211,7 +211,7 @@ fn a_missing_or_blank_path_is_invalid() {
         m
     };
     for s in [serde_json::Map::new(), blank("  "), blank("\t\n")] {
-        let e = resolve(&s).err().expect("refused");
+        let e = resolve(&s).expect_err("refused");
         assert_eq!(e.kind, SecretErrorKind::Invalid);
         assert_eq!(
             e.message,
@@ -303,7 +303,7 @@ fn a_length_no_allocation_can_hold_is_refused_not_an_abort() {
     let file = std::fs::File::create(&at).unwrap();
     file.set_len(1 << 43).expect("a sparse file of that length");
     drop(file);
-    let e = resolve(&path(&at)).err().expect("refused");
+    let e = resolve(&path(&at)).expect_err("refused");
     std::fs::remove_file(&at).ok();
     assert_eq!(e.message, over_bound_text(&at.display().to_string()));
 }
@@ -353,7 +353,7 @@ fn a_file_longer_than_its_stated_length_resolves_whole() {
 fn a_non_regular_file_refusal_names_the_path_once() {
     let d = temp_path("dir-once");
     std::fs::create_dir_all(&d).unwrap();
-    let e = resolve(&path(&d)).err().expect("refused");
+    let e = resolve(&path(&d)).expect_err("refused");
     let _ = std::fs::remove_dir(&d);
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert_eq!(
@@ -372,7 +372,7 @@ fn a_reference_naming_another_setting_is_invalid_naming_it() {
     std::fs::write(&p, b"v").unwrap();
     let mut s = path(&p);
     s.insert("key".into(), "X".into());
-    let e = resolve(&s).err().expect("refused");
+    let e = resolve(&s).expect_err("refused");
     let _ = std::fs::remove_file(&p);
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert_eq!(
@@ -388,7 +388,7 @@ fn a_reference_naming_another_setting_is_invalid_naming_it() {
 fn a_misspelled_path_key_is_named_in_the_refusal() {
     let mut s = serde_json::Map::new();
     s.insert("paht".into(), "/x".into());
-    let e = resolve(&s).err().expect("refused");
+    let e = resolve(&s).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert!(e.message.contains("settings.paht"), "{}", e.message);
 }
@@ -447,7 +447,7 @@ fn an_unopenable_directory_is_refused_as_a_directory() {
     let e = resolve(&path(&d));
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
     let _ = std::fs::remove_dir(&d);
-    let e = e.err().expect("refused");
+    let e = e.expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid, "{}", e.message);
     assert!(
         e.message
@@ -473,7 +473,7 @@ fn an_unreadable_regular_file_is_refused_as_denied() {
     let e = resolve(&path(&f));
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     let _ = std::fs::remove_file(&f);
-    let e = e.err().expect("refused");
+    let e = e.expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Denied, "{}", e.message);
     assert_eq!(
         e.message,
@@ -545,7 +545,7 @@ fn a_reader_past_the_bound_mid_read_is_refused_naming_the_path() {
         byte: b'z',
         then_err: false,
     };
-    let e = read_bounded(&mut r, 0, "/p/over").err().expect("refused");
+    let e = read_bounded(&mut r, 0, "/p/over").expect_err("refused");
     assert_eq!(e.message, over_bound_text("/p/over"));
     assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
@@ -572,7 +572,7 @@ fn a_reader_failing_mid_read_is_refused_with_the_io_text() {
         byte: b'e',
         then_err: true,
     };
-    let e = read_bounded(&mut r, 0, "/p/err").err().expect("refused");
+    let e = read_bounded(&mut r, 0, "/p/err").expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Unavailable);
     assert_eq!(
         e.message,
@@ -607,13 +607,11 @@ fn an_extra_setting_precedes_missing_or_blank_path_but_plain_missing_keeps_its_w
         (serde_json::json!({"paht":"/x"}), "paht"),
         (serde_json::json!({"path":"  ","key":"X"}), "key"),
     ] {
-        let error = resolve(value.as_object().unwrap()).err().expect("refused");
+        let error = resolve(value.as_object().unwrap()).expect_err("refused");
         assert_eq!(error.kind, SecretErrorKind::Invalid);
         assert_eq!(error.message, format!("secret module 'file' does not take settings.{extra}; a reference names only settings.path (fail-closed)"));
     }
-    let error = resolve(&serde_json::Map::new())
-        .err()
-        .expect("plain missing path refuses");
+    let error = resolve(&serde_json::Map::new()).expect_err("plain missing path refuses");
     assert_eq!(error.message, "secret module 'file' requires settings.path naming the file (e.g. `{ file: /run/secrets/x }` or `{ module: file, settings: { path: /run/secrets/x } }`)");
 }
 
@@ -634,7 +632,7 @@ fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
     std::fs::set_permissions(&fifo, std::fs::Permissions::from_mode(0o000)).unwrap();
     let e = resolve(&path(&fifo));
     let _ = std::fs::remove_file(&fifo);
-    let e = e.err().expect("refused");
+    let e = e.expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid, "{}", e.message);
     assert_eq!(
         e.message,
@@ -673,7 +671,7 @@ fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
     let raw = format!("{}\n\u{1b}[2J\r", missing.display());
     let mut settings = serde_json::Map::new();
     settings.insert("path".into(), raw.clone().into());
-    let e = resolve(&settings).err().expect("refused");
+    let e = resolve(&settings).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::NotFound, "{}", e.message);
     assert!(!e.message.chars().any(char::is_control), "{:?}", e.message);
     assert!(
@@ -690,7 +688,7 @@ fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
     {
         let empty = temp_path("ctl-empty\n");
         std::fs::write(&empty, b"").unwrap();
-        let e = resolve(&path(&empty)).err().expect("refused");
+        let e = resolve(&path(&empty)).expect_err("refused");
         let _ = std::fs::remove_file(&empty);
         assert_eq!(e.kind, SecretErrorKind::Invalid, "{}", e.message);
         assert!(e.message.contains("EMPTY"), "{:?}", e.message);
@@ -716,7 +714,7 @@ fn a_socket_is_refused_as_a_socket() {
     let e = resolve(&path(&sock));
     drop(listener);
     let _ = std::fs::remove_file(&sock);
-    let e = e.err().expect("refused");
+    let e = e.expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid, "{}", e.message);
     assert!(
         e.message.contains("is not a regular file (it is a socket)"),
