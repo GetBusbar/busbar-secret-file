@@ -9,8 +9,6 @@
 //! binder validates every reference with it at `--validate`, boot and apply, before anything resolves. The
 //! shorthand `{ file: X }` is declared as one D_SUGAR item.
 
-use std::borrow::Cow;
-
 use busbar_plugin_abi::fail::Fail;
 use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::need::ChainBytes;
@@ -67,12 +65,15 @@ impl Open for File {
 
 impl Secret for File {
     async fn resolve(&self, _h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
-        let path =
-            reference.with(|request| crate::reference(settings(request)).map(Cow::into_owned))?;
-        let material = crate::resolve_path(&path)?;
-        let mut reply = Reply::with_capacity(material.len() + 64);
-        reply.put(secret::tag::VALUE, &material)?;
-        Ok(reply)
+        // The path is read in place (borrowed from the request, never copied) and the file is read inside the
+        // same borrow: nothing of the request outlives `with`.
+        reference.with(|request| {
+            let path = crate::reference(settings(request))?;
+            let material = crate::resolve_path(&path)?;
+            let mut reply = Reply::with_capacity(material.len() + 64);
+            reply.put(secret::tag::VALUE, &material)?;
+            Ok(reply)
+        })
     }
 }
 

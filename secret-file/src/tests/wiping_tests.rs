@@ -101,8 +101,7 @@ fn a_read_failure_wipes_all_bytes_already_read() {
     let mut kind = None;
     let freed = WATCH.armed(CANARY, || {
         let error = read_bounded(&mut Canary::of(40_000, true), 0, "/failing")
-            .err()
-            .expect("the reader fails after yielding material");
+            .expect_err("the reader fails after yielding material");
         kind = Some(error.kind);
     });
     assert_eq!(kind, Some(SecretErrorKind::Unavailable));
@@ -115,8 +114,7 @@ fn a_read_past_the_bound_wipes_all_bytes_already_read() {
     let mut kind = None;
     let freed = WATCH.armed(CANARY, || {
         let error = read_bounded(&mut Canary::of(MAX + 1, false), 0, "/over-bound")
-            .err()
-            .expect("the reader is refused at the bound");
+            .expect_err("the reader is refused at the bound");
         kind = Some(error.kind);
     });
     assert_eq!(kind, Some(SecretErrorKind::Invalid));
