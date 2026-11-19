@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The instance settings as the door judges them (`validate`, `open`, `refresh`).
 fn instance_settings(bytes: &[u8]) -> Result<(), String> {
-    crate::migrate::takes_no_settings(bytes)
+    crate::migrate::settle(bytes).map_err(|fail| {
+        assert_eq!(fail.code(), busbar_plugin_abi::fail::refused::R_CONFIG);
+        fail.text().to_owned()
+    })
 }
 
 /// A process-unique temp path, so parallel tests never share one.
