@@ -14,30 +14,24 @@ use busbar_plugin_abi::fail::{refused, Fail};
 
 use crate::{settings_of, KEY, WORD};
 
-/// The instance settings, judged as 1.5.x's `takes_no_settings` judged them: none, or an empty object. Anything
-/// else is the refusal's text, naming the setting.
+/// `open` and `check` over the bag core hands them: accepts every shape this plugin has ever accepted (none, or
+/// an empty object, as 1.5.x's `takes_no_settings` judged it) and refuses the rest, naming the setting.
 ///
 /// # Errors
-/// Malformed JSON, a JSON value that is not an object, or an object naming any setting.
-pub(crate) fn takes_no_settings(bytes: &[u8]) -> Result<(), String> {
-    let settings = settings_of(bytes).map_err(|e| e.message)?;
-    match settings.keys().next() {
-        None => Ok(()),
-        Some(key) => {
-            let key = key.escape_debug();
-            Err(format!(
-                "secret module '{WORD}' takes no settings; remove settings.{key} (each reference \
-                 names its file in its own settings.{KEY})"
-            ))
-        }
-    }
-}
-
-/// `open` and `check` over the bag core hands them: accepts every shape this plugin has ever accepted (the one
-/// shape), refuses the rest R_CONFIG naming the setting.
-///
-/// # Errors
-/// REFUSED R_CONFIG with the text of [`takes_no_settings`].
+/// REFUSED R_CONFIG: malformed JSON, a JSON value that is not an object, or an object naming any setting.
 pub(crate) fn settle(config: &[u8]) -> Result<(), Fail> {
-    takes_no_settings(config).map_err(|why| Fail::refused_because(refused::R_CONFIG, why))
+    let why = match settings_of(config) {
+        Ok(settings) => match settings.keys().next() {
+            None => return Ok(()),
+            Some(key) => {
+                let key = key.escape_debug();
+                format!(
+                    "secret module '{WORD}' takes no settings; remove settings.{key} (each \
+                     reference names its file in its own settings.{KEY})"
+                )
+            }
+        },
+        Err(e) => e.message,
+    };
+    Err(Fail::refused_because(refused::R_CONFIG, why))
 }

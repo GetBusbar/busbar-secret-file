@@ -41,11 +41,6 @@ pub(crate) const WORD: &str = "file";
 /// The settings key the sugar's value lands under (`{ file: X }` → `settings.path`).
 pub(crate) const KEY: &str = "path";
 
-/// The plugin's `declares` section (its `declares.json`), as a linked build reads it beside a
-/// dropped-in copy's signed one: this source reads the disk (`"disk": true`), so the host resolves
-/// it only at config time, on its bounded disk lane.
-pub const DECLARES: &str = include_str!("../declares.json");
-
 /// The most bytes one secret may answer: a reply is capped at 16 MiB (the SDK's `Reply`), less its record
 /// head and padding. The read refuses a larger file itself so the refusal names the path.
 pub(crate) const HARD_MAX_BYTES: u64 = (16 << 20) - 64;
@@ -73,12 +68,6 @@ impl std::fmt::Display for Shown<'_> {
     }
 }
 
-/// [`Shown`] as an owned text (the tests' view of it).
-#[cfg(test)]
-fn shown(path: &str) -> String {
-    Shown(path).to_string()
-}
-
 /// The refusal a file above [`MAX`] reads as: the path and the bound, never the content.
 fn over_bound(path: &str) -> SecretModuleError {
     let path = Shown(path);
@@ -88,9 +77,8 @@ fn over_bound(path: &str) -> SecretModuleError {
     ))
 }
 
-/// What a path that is not a regular file is refused as (an `Other` error, so [`io_refusal`] makes
-/// it `Invalid` and names the path once, before `cannot resolve: `).
-fn not_regular(md: &std::fs::Metadata) -> std::io::Error {
+/// The refusal of a path that is not a regular file: INVALID, naming the path once.
+fn not_regular(path: &str, md: &std::fs::Metadata) -> SecretModuleError {
     #[cfg(unix)]
     let socket = std::os::unix::fs::FileTypeExt::is_socket(&md.file_type());
     #[cfg(not(unix))]
@@ -102,9 +90,10 @@ fn not_regular(md: &std::fs::Metadata) -> std::io::Error {
     } else {
         "a device node or fifo"
     };
-    std::io::Error::other(format!(
-        "the path is not a regular file (it is {kind}); a `file:` secret must name a regular file \
-         holding the credential bytes (fail-closed)"
+    let path = Shown(path);
+    SecretModuleError::invalid(format!(
+        "secret file:{path} cannot resolve: the path is not a regular file (it is {kind}); a \
+         `file:` secret must name a regular file holding the credential bytes (fail-closed)"
     ))
 }
 
@@ -115,7 +104,7 @@ fn not_regular(md: &std::fs::Metadata) -> std::io::Error {
 fn read_file(path: &str) -> SecretResult<SecureVec> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     if let Some(md) = std::fs::metadata(path).ok().filter(|md| !md.is_file()) {
-        return Err(io(not_regular(&md)));
+        return Err(not_regular(path, &md));
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -127,7 +116,7 @@ fn read_file(path: &str) -> SecretResult<SecureVec> {
     let mut file = options.open(path).map_err(io)?;
     let md = file.metadata().map_err(io)?;
     if !md.is_file() {
-        return Err(io(not_regular(&md)));
+        return Err(not_regular(path, &md));
     }
     if md.len() > HARD_MAX_BYTES {
         return Err(over_bound(path));
@@ -209,102 +198,42 @@ fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
     SecretModuleError::new(kind, format!("secret file:{path} cannot resolve: {e}"))
 }
 
-/// Resolve `settings` (`{ path: PATH }`) to the file's bytes, untouched, in a [`SecureVec`]
-/// (the host receives the value through the SDK's `resolve` answer).
+/// The path a reference's raw settings bytes name.
 ///
-/// # Errors
-/// Fail-closed: a missing, unreadable, empty, non-regular or over-bound file is refused, and so
-/// is a missing or blank `path` or a reference naming any setting but `path`. The text names the
-/// path, never the content.
-#[cfg(test)]
-pub(crate) fn resolve(
-    settings: &serde_json::Map<String, serde_json::Value>,
-) -> SecretResult<SecureVec> {
-    let path = reference_path(settings)?;
-    resolve_path(path)
-}
-
-/// The path a reference's raw settings bytes name, judged exactly as
-/// [`settings_of`] then [`reference_path`] judge them.
-///
-/// The common shape, `{"path":"P"}`, is read straight off the bytes by serde_json's own parser
-/// into a path borrowed from them: no map, no key or value `String`, nothing copied (an escaped
-/// path is the one owned case). Every other shape (no settings, another key, a non-string `path`,
-/// malformed JSON) takes the SDK's map and [`reference_path`] unchanged, so its answer and refusal
-/// text are theirs, byte for byte.
+/// The shape core's binder lets through, `{"path":"P"}`, is read straight off the bytes into a
+/// path borrowed from them: no map, no `String`. Every other input (an escape in the key or the
+/// path, another key, a non-string `path`, no settings, malformed JSON) is read by [`settings_of`]
+/// then [`reference_path`], which own the answer and every refusal text.
 ///
 /// # Errors
 /// As [`settings_of`] and [`reference_path`].
 pub(crate) fn reference(bytes: &[u8]) -> SecretResult<Cow<'_, str>> {
-    if let Some(path) = sole_path(bytes) {
-        if path.trim().is_empty() {
-            return Err(missing_path());
-        }
-        return Ok(path);
+    match sole_path(bytes) {
+        Some(path) if path.trim().is_empty() => Err(missing_path()),
+        Some(path) => Ok(Cow::Borrowed(path)),
+        None => reference_path(&settings_of(bytes)?).map(|p| Cow::Owned(p.to_owned())),
     }
-    let settings = settings_of(bytes)?;
-    reference_path(&settings).map(|p| Cow::Owned(p.to_owned()))
 }
 
-/// `bytes` as exactly one JSON object whose every member is `"path"` with a string value (the last
-/// one when repeated, as serde_json's map keeps it): that string. `None` for any other input.
-fn sole_path(bytes: &[u8]) -> Option<Cow<'_, str>> {
+/// `bytes` as one JSON object whose every member is `"path"` with a string value, no escape in
+/// either (the last one when repeated, as serde_json's map keeps it): that string, borrowed.
+/// `None` for any other input.
+fn sole_path(bytes: &[u8]) -> Option<&str> {
     use serde::de::{Deserializer as _, Error as _, MapAccess, Visitor};
-    use std::fmt;
 
-    /// A map key: whether it is exactly [`KEY`] (compared in place, never copied).
-    struct IsKey;
-    impl Visitor<'_> for IsKey {
-        type Value = bool;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a string key")
-        }
-        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<bool, E> {
-            Ok(v == KEY)
-        }
-    }
-    impl<'de> serde::de::DeserializeSeed<'de> for IsKey {
-        type Value = bool;
-        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
-            d.deserialize_str(self)
-        }
-    }
-
-    /// A string value, borrowed from the input when it holds no escape.
-    struct Text;
-    impl<'de> Visitor<'de> for Text {
-        type Value = Cow<'de, str>;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a string")
-        }
-        fn visit_borrowed_str<E: serde::de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
-            Ok(Cow::Borrowed(v))
-        }
-        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-            Ok(Cow::Owned(v.to_owned()))
-        }
-    }
-    impl<'de> serde::de::DeserializeSeed<'de> for Text {
-        type Value = Cow<'de, str>;
-        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-            d.deserialize_str(self)
-        }
-    }
-
-    /// The object: every member `"path"` with a string, at least one.
     struct Sole;
     impl<'de> Visitor<'de> for Sole {
-        type Value = Cow<'de, str>;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        type Value = &'de str;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("an object naming only settings.path")
         }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<&'de str, A::Error> {
             let mut path = None;
-            while let Some(is_key) = map.next_key_seed(IsKey)? {
-                if !is_key {
+            while let Some(key) = map.next_key::<&str>()? {
+                if key != KEY {
                     return Err(A::Error::custom("another setting"));
                 }
-                path = Some(map.next_value_seed(Text)?);
+                path = Some(map.next_value()?);
             }
             path.ok_or_else(|| A::Error::custom("no settings.path"))
         }
