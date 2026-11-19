@@ -228,12 +228,6 @@ fn settings_that_are_not_an_object_are_invalid() {
     assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
 
-#[test]
-fn the_declares_section_states_the_disk_need() {
-    let d: serde_json::Value = serde_json::from_str(DECLARES).expect("declares.json is JSON");
-    assert_eq!(d["disk"], serde_json::Value::Bool(true), "{DECLARES}");
-}
-
 /// A PATH THE OPERATOR GOT WRONG IS A CONFIG ERROR, NOT AN OUTAGE (App. A B.2; the contract's
 /// `SecretErrorKind` taxonomy): a path through a regular file, a directory, an over-long or
 /// NUL-bearing name read as `Invalid`; only a transient I/O failure is `Unavailable`, and anything

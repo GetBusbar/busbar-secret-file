@@ -41,11 +41,6 @@ pub(crate) const WORD: &str = "file";
 /// The settings key the sugar's value lands under (`{ file: X }` → `settings.path`).
 pub(crate) const KEY: &str = "path";
 
-/// The plugin's `declares` section (its `declares.json`), as a linked build reads it beside a
-/// dropped-in copy's signed one: this source reads the disk (`"disk": true`), so the host resolves
-/// it only at config time, on its bounded disk lane.
-pub const DECLARES: &str = include_str!("../declares.json");
-
 /// The most bytes one secret may answer: a reply is capped at 16 MiB (the SDK's `Reply`), less its record
 /// head and padding. The read refuses a larger file itself so the refusal names the path.
 pub(crate) const HARD_MAX_BYTES: u64 = (16 << 20) - 64;
