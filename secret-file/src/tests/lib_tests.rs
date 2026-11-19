@@ -319,7 +319,9 @@ fn a_length_no_allocation_can_hold_is_refused_not_an_abort() {
 #[test]
 fn a_file_longer_than_its_stated_length_resolves_whole() {
     let long = "x".repeat(40 * 1024);
-    let argv = ["/bin/sh", "-c", "while :; do sleep 1; done", "sh", &long];
+    // The shell waits in its own `read` on a pipe this test holds open: it starts no process of its
+    // own, so killing it leaves none behind.
+    let argv = ["/bin/sh", "-c", "read wait", "sh", &long];
     let mut expected = Vec::new();
     for arg in argv {
         expected.extend_from_slice(arg.as_bytes());
@@ -327,6 +329,7 @@ fn a_file_longer_than_its_stated_length_resolves_whole() {
     }
     let mut child = std::process::Command::new(argv[0])
         .args(&argv[1..])
+        .stdin(std::process::Stdio::piped())
         .spawn()
         .expect("sh runs");
     let at = std::path::PathBuf::from(format!("/proc/{}/cmdline", child.id()));
