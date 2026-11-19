@@ -107,3 +107,26 @@ fn native_resolve_refuses_an_empty_path_without_backend_io() {
     ));
     assert!(harness.seen().is_empty());
 }
+
+/// The 1.5 shorthand `{ file: <path> }` names this plugin by its former name `file`: the header declares it
+/// (`former_names: "file"`, as busbar-secret-env declares `env`), so the registry resolves the word `file` to
+/// this plugin's identity. Without the declaration no admitted secret module answers to `file` and the engine
+/// refuses the sample config's `signing_key: { file: .. }`.
+#[test]
+fn the_former_name_file_is_declared_and_resolves_to_this_plugin() {
+    use busbar_plugin_test::suites::harness::Harness;
+
+    let harness = Harness::admit(&PLUGIN, FakeNeeds::new()).expect("native secret admission");
+    assert_eq!(
+        harness.registry().identity_of("file").as_deref(),
+        Some(harness.identity()),
+        "the word `file` must resolve to the admitted secret-file plugin"
+    );
+    assert_eq!(
+        harness
+            .registry()
+            .identity_of("busbar-secret-file")
+            .as_deref(),
+        Some(harness.identity())
+    );
+}
