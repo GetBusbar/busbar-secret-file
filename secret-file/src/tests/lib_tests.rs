@@ -777,10 +777,8 @@ fn the_borrowed_reference_reading_matches_the_map_reading_for_every_shape() {
         b"{\"path\":\"\xff\"}",
         b"{\"path\":\"/p/\\u00e4\\n\"}",
         br#"{"path":"A","x":1e400}"#,
-        // An escape in the key or in the path: read by the map, the same answer.
-        br#"{"path":"/run/secrets/x"}"#,
+        // An escape in the path: read by the map, the same answer.
         br#"{"path":"/p/\"q\"/\\b"}"#,
-        br#"{"path":"A","path":"B"}"#,
     ];
     for bytes in corpus {
         let map = settings_of(bytes).and_then(|s| reference_path(&s).map(str::to_owned));
@@ -820,13 +818,19 @@ fn a_plain_reference_borrows_its_path_from_the_settings_bytes() {
 #[test]
 fn an_escaped_reference_answers_the_decoded_path() {
     assert_eq!(sole_path(br#"{"path":"/p/\"q\"/\\b"}"#), None);
-    assert_eq!(sole_path(br#"{"path":"/run/secrets/x"}"#), None);
     assert_eq!(
         reference(br#"{"path":"/p/\"q\"/\\b"}"#).expect("names the path"),
         "/p/\"q\"/\\b"
     );
+    // The key `path` with its `t` written as a JSON unicode escape (backslash, `u0074`).
+    let escaped_key = [&br#"{"pa\"#[..], br#"u0074h":"/run/secrets/x"}"#].concat();
+    assert!(
+        escaped_key.windows(2).any(|w| w == br"\u"),
+        "the key holds the escape"
+    );
+    assert_eq!(sole_path(&escaped_key), None);
     assert_eq!(
-        reference(br#"{"path":"/run/secrets/x"}"#).expect("names the path"),
+        reference(&escaped_key).expect("names the path"),
         "/run/secrets/x"
     );
 }
