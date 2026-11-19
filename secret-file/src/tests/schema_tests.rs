@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The schemas this plugin declares (describe's D_SCHEMA and D_REF_SCHEMA), held against what the code does: the
-//! instance schema and `takes_no_settings` give one verdict, and the reference schema is the 1.5.x `check` rules
+//! instance schema and `settle` give one verdict, and the reference schema is the 1.5.x `check` rules
 //! (C-SECRET-REF's plugin arm, IF §8.2: the same corpus, the same verdict through core's binder).
 
 use crate::door::{INSTANCE_SCHEMA, REF_SCHEMA};

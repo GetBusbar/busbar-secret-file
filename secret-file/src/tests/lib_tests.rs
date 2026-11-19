@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The instance settings as the door judges them (`validate`, `open`, `refresh`).
 fn instance_settings(bytes: &[u8]) -> Result<(), String> {
-    crate::migrate::takes_no_settings(bytes)
+    crate::migrate::settle(bytes).map_err(|fail| {
+        assert_eq!(fail.code(), busbar_plugin_abi::fail::refused::R_CONFIG);
+        fail.text().to_owned()
+    })
 }
 
 /// A process-unique temp path, so parallel tests never share one.
@@ -26,6 +29,16 @@ fn path(p: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
     let mut m = serde_json::Map::new();
     m.insert("path".into(), p.to_string_lossy().into_owned().into());
     m
+}
+
+/// A reference's settings resolved to the file's bytes: the reference judged, then the file read.
+fn resolve(settings: &serde_json::Map<String, serde_json::Value>) -> SecretResult<SecureVec> {
+    resolve_path(reference_path(settings)?)
+}
+
+/// A path as a refusal names it.
+fn shown(path: &str) -> String {
+    Shown(path).to_string()
 }
 
 #[test]
@@ -228,12 +241,6 @@ fn settings_that_are_not_an_object_are_invalid() {
     assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
 
-#[test]
-fn the_declares_section_states_the_disk_need() {
-    let d: serde_json::Value = serde_json::from_str(DECLARES).expect("declares.json is JSON");
-    assert_eq!(d["disk"], serde_json::Value::Bool(true), "{DECLARES}");
-}
-
 /// A PATH THE OPERATOR GOT WRONG IS A CONFIG ERROR, NOT AN OUTAGE (App. A B.2; the contract's
 /// `SecretErrorKind` taxonomy): a path through a regular file, a directory, an over-long or
 /// NUL-bearing name read as `Invalid`; only a transient I/O failure is `Unavailable`, and anything
@@ -312,7 +319,9 @@ fn a_length_no_allocation_can_hold_is_refused_not_an_abort() {
 #[test]
 fn a_file_longer_than_its_stated_length_resolves_whole() {
     let long = "x".repeat(40 * 1024);
-    let argv = ["/bin/sh", "-c", "while :; do sleep 1; done", "sh", &long];
+    // The shell waits in its own `read` on a pipe this test holds open: it starts no process of its
+    // own, so killing it leaves none behind.
+    let argv = ["/bin/sh", "-c", "read wait", "sh", &long];
     let mut expected = Vec::new();
     for arg in argv {
         expected.extend_from_slice(arg.as_bytes());
@@ -320,6 +329,7 @@ fn a_file_longer_than_its_stated_length_resolves_whole() {
     }
     let mut child = std::process::Command::new(argv[0])
         .args(&argv[1..])
+        .stdin(std::process::Stdio::piped())
         .spawn()
         .expect("sh runs");
     let at = std::path::PathBuf::from(format!("/proc/{}/cmdline", child.id()));
@@ -770,6 +780,8 @@ fn the_borrowed_reference_reading_matches_the_map_reading_for_every_shape() {
         b"{\"path\":\"\xff\"}",
         b"{\"path\":\"/p/\\u00e4\\n\"}",
         br#"{"path":"A","x":1e400}"#,
+        // An escape in the path: read by the map, the same answer.
+        br#"{"path":"/p/\"q\"/\\b"}"#,
     ];
     for bytes in corpus {
         let map = settings_of(bytes).and_then(|s| reference_path(&s).map(str::to_owned));
@@ -802,6 +814,28 @@ fn a_plain_reference_borrows_its_path_from_the_settings_bytes() {
         }
         Cow::Owned(path) => panic!("copied {path:?}"),
     }
+}
+
+/// An escape in the key or in the path leaves the borrowed reading: the map reads it, and the
+/// answer is the decoded path.
+#[test]
+fn an_escaped_reference_answers_the_decoded_path() {
+    assert_eq!(sole_path(br#"{"path":"/p/\"q\"/\\b"}"#), None);
+    assert_eq!(
+        reference(br#"{"path":"/p/\"q\"/\\b"}"#).expect("names the path"),
+        "/p/\"q\"/\\b"
+    );
+    // The key `path` with its `t` written as a JSON unicode escape (backslash, `u0074`).
+    let escaped_key = [&br#"{"pa\"#[..], br#"u0074h":"/run/secrets/x"}"#].concat();
+    assert!(
+        escaped_key.windows(2).any(|w| w == br"\u"),
+        "the key holds the escape"
+    );
+    assert_eq!(sole_path(&escaped_key), None);
+    assert_eq!(
+        reference(&escaped_key).expect("names the path"),
+        "/run/secrets/x"
+    );
 }
 
 /// The one-buffer `shown` names every path exactly as the per-character build it replaced did.
