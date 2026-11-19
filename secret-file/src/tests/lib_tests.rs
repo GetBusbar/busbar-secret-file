@@ -28,6 +28,16 @@ fn path(p: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
     m
 }
 
+/// A reference's settings resolved to the file's bytes: the reference judged, then the file read.
+fn resolve(settings: &serde_json::Map<String, serde_json::Value>) -> SecretResult<SecureVec> {
+    resolve_path(reference_path(settings)?)
+}
+
+/// A path as a refusal names it.
+fn shown(path: &str) -> String {
+    Shown(path).to_string()
+}
+
 #[test]
 fn a_file_resolves_byte_for_byte_untrimmed() {
     let p = temp_path("ok");
@@ -764,6 +774,10 @@ fn the_borrowed_reference_reading_matches_the_map_reading_for_every_shape() {
         b"{\"path\":\"\xff\"}",
         b"{\"path\":\"/p/\\u00e4\\n\"}",
         br#"{"path":"A","x":1e400}"#,
+        // An escape in the key or in the path: read by the map, the same answer.
+        br#"{"path":"/run/secrets/x"}"#,
+        br#"{"path":"/p/\"q\"/\\b"}"#,
+        br#"{"path":"A","path":"B"}"#,
     ];
     for bytes in corpus {
         let map = settings_of(bytes).and_then(|s| reference_path(&s).map(str::to_owned));
@@ -796,6 +810,22 @@ fn a_plain_reference_borrows_its_path_from_the_settings_bytes() {
         }
         Cow::Owned(path) => panic!("copied {path:?}"),
     }
+}
+
+/// An escape in the key or in the path leaves the borrowed reading: the map reads it, and the
+/// answer is the decoded path.
+#[test]
+fn an_escaped_reference_answers_the_decoded_path() {
+    assert_eq!(sole_path(br#"{"path":"/p/\"q\"/\\b"}"#), None);
+    assert_eq!(sole_path(br#"{"path":"/run/secrets/x"}"#), None);
+    assert_eq!(
+        reference(br#"{"path":"/p/\"q\"/\\b"}"#).expect("names the path"),
+        "/p/\"q\"/\\b"
+    );
+    assert_eq!(
+        reference(br#"{"path":"/run/secrets/x"}"#).expect("names the path"),
+        "/run/secrets/x"
+    );
 }
 
 /// The one-buffer `shown` names every path exactly as the per-character build it replaced did.
