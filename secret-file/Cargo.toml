@@ -29,11 +29,12 @@ libc = { workspace = true }
 [lints]
 workspace = true
 
+[package.metadata.busbar]
+# This crate opens a path (`read_file`): file access is allowed by the declared need (CI rule S10).
+needs = ["filesystem"]
+
 [dev-dependencies]
 jsonschema = { workspace = true }
 # The safe test host (rule 1b: the only busbar dev-dependency): `Watch`, the wipe-checking allocator.
 busbar-plugin-test = { workspace = true }
 
-# Owner test sources consumed only by the assembly test harness.
-[package.metadata.busbar.test-sources]
-root = "tests/root/mod.rs"

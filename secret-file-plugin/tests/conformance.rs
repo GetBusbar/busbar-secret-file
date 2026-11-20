@@ -83,19 +83,15 @@ fn a_setting_is_refused_as_config() {
 #[test]
 fn native_resolve_refuses_an_empty_path_without_backend_io() {
     use busbar_plugin_test::suites::harness::Harness;
-    use busbar_plugin_test::{CallCx, PortError};
-    use std::time::{Duration, Instant};
+    use busbar_plugin_test::{call_cx, PortError};
+    use std::time::Duration;
 
     let harness = Harness::admit(&PLUGIN, FakeNeeds::new()).expect("native secret admission");
     let port = harness
         .open_secret("file-native", b"{}")
         .expect("native open");
     let result = harness.block_on(port.resolve(
-        CallCx {
-            deadline: Instant::now() + Duration::from_secs(10),
-            request_id: 1,
-            stack: Default::default(),
-        },
+        call_cx(Duration::from_secs(10)),
         br#"{"path":""}"#,
     ));
     assert!(matches!(
