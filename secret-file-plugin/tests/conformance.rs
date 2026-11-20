@@ -90,10 +90,8 @@ fn native_resolve_refuses_an_empty_path_without_backend_io() {
     let port = harness
         .open_secret("file-native", b"{}")
         .expect("native open");
-    let result = harness.block_on(port.resolve(
-        call_cx(Duration::from_secs(10)),
-        br#"{"path":""}"#,
-    ));
+    let result =
+        harness.block_on(port.resolve(call_cx(Duration::from_secs(10)), br#"{"path":""}"#));
     assert!(matches!(
         result,
         Err(PortError::Refused {
