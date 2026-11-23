@@ -30,6 +30,7 @@ libc = { workspace = true }
 workspace = true
 
 [package.metadata.busbar]
+build-script = "publishes the source owner's refusal-scan test data to the composition root through links metadata"
 # This crate opens a path (`read_file`): file access is allowed by the declared need (CI rule S10).
 needs = ["filesystem"]
 
