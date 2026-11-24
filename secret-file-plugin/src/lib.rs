@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `file` secret source as a droppable `kind: secret` plugin: the logic crate re-exported whole, and its
-//! header (`busbar_secret_file::PLUGIN`) exported as this image's ONE symbol, `busbar_plugin` (`export!`).
-//! The logic crate forbids `unsafe` and exports nothing, so a build that links it carries no symbol.
+//! The `file` secret source as a droppable `kind: secret` plugin: the logic crate's header
+//! (`busbar_secret_file::PLUGIN`) re-exported and exported as this image's ONE symbol, `busbar_plugin`
+//! (`export!`). The logic crate forbids `unsafe` and exports no C symbol, so a build that links it
+//! carries no symbol.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]

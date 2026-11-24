@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The refusal a read gives and the wiped value it returns, in this plugin's own terms; each maps to
-//! one SDK [`Fail`] and one [`Reply`](busbar_plugin_abi::records::Reply) record at the edge (`door`).
+//! The refusal a read gives, in this plugin's own terms; each maps to one SDK [`Fail`] at the edge
+//! (`door`).
 
 use busbar_plugin_abi::fail::{failed, refused, Fail};
 
