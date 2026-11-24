@@ -136,18 +136,26 @@ const GROW: usize = 8192;
 fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResult<SecureVec> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     let overflow = |_| io(std::io::ErrorKind::OutOfMemory.into());
+    let limit = MAX + 1;
 
     // The stated length plus the byte the end-of-file read lands in, never past the bound's own
     // `MAX + 1` (room enough to see a reader run past it).
     let first = usize::try_from(hint)
         .unwrap_or(MAX)
         .saturating_add(1)
-        .min(MAX + 1);
+        .min(limit);
     let mut buf = SecureVec::with_capacity(first).map_err(overflow)?;
     loop {
         let len = buf.len();
-        let available = buf.capacity() - len;
-        let room = if available == 0 { GROW } else { available }.min(MAX + 1 - len);
+        let mut available = buf.capacity() - len;
+        if available == 0 && len > limit / 2 {
+            // SecureVec normally doubles its capacity. Cap the final growth at the read limit.
+            let mut grown = SecureVec::with_capacity(limit).map_err(overflow)?;
+            grown.extend(&buf).map_err(overflow)?;
+            buf = grown;
+            available = limit - len;
+        }
+        let room = if available == 0 { GROW } else { available }.min(limit - len);
         let n = match buf
             .read_into(room, Tail::Wipe, |lent| r.read(lent))
             .map_err(overflow)?
@@ -200,40 +208,43 @@ fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
 
 /// The path a reference's raw settings bytes name.
 ///
-/// The shape core's binder lets through, `{"path":"P"}`, is read straight off the bytes into a
-/// path borrowed from them: no map, no `String`. Every other input (an escape in the key or the
-/// path, another key, a non-string `path`, no settings, malformed JSON) is read by [`settings_of`]
-/// then [`reference_path`], which own the answer and every refusal text.
+/// The shape core's binder lets through, `{"path":"P"}`, is read without building a settings map.
+/// Unescaped paths are borrowed from the request. Other shapes are read by [`settings_of`] and
+/// [`reference_path`] for the existing validation and refusal text.
 ///
 /// # Errors
 /// As [`settings_of`] and [`reference_path`].
 pub(crate) fn reference(bytes: &[u8]) -> SecretResult<Cow<'_, str>> {
     match sole_path(bytes) {
-        Some(path) if path.trim().is_empty() => Err(missing_path()),
-        Some(path) => Ok(Cow::Borrowed(path)),
+        Some(path) if !path.trim_start().is_empty() => Ok(path),
+        Some(_) => Err(missing_path()),
         None => reference_path(&settings_of(bytes)?).map(|p| Cow::Owned(p.to_owned())),
     }
 }
 
-/// `bytes` as one JSON object whose every member is `"path"` with a string value, no escape in
-/// either (the last one when repeated, as serde_json's map keeps it): that string, borrowed.
+/// `bytes` as one JSON object whose every member is `"path"` with a string value. Returns the
+/// last value, as serde_json's map would, borrowing it when it needs no escape decoding.
 /// `None` for any other input.
-fn sole_path(bytes: &[u8]) -> Option<&str> {
+fn sole_path(bytes: &[u8]) -> Option<Cow<'_, str>> {
     use serde::de::{Deserializer as _, Error as _, MapAccess, Visitor};
+
+    #[derive(serde::Deserialize)]
+    struct JsonString<'a>(#[serde(borrow)] Cow<'a, str>);
 
     struct Sole;
     impl<'de> Visitor<'de> for Sole {
-        type Value = &'de str;
+        type Value = Cow<'de, str>;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("an object naming only settings.path")
         }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<&'de str, A::Error> {
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut path = None;
-            while let Some(key) = map.next_key::<&str>()? {
+            while let Some(JsonString(key)) = map.next_key()? {
                 if key != KEY {
                     return Err(A::Error::custom("another setting"));
                 }
-                path = Some(map.next_value()?);
+                let JsonString(value) = map.next_value()?;
+                path = Some(value);
             }
             path.ok_or_else(|| A::Error::custom("no settings.path"))
         }
@@ -284,7 +295,7 @@ pub(crate) fn reference_path(
         )));
     }
     match settings.get(KEY).and_then(|v| v.as_str()) {
-        Some(p) if !p.trim().is_empty() => Ok(p),
+        Some(p) if !p.trim_start().is_empty() => Ok(p),
         _ => Err(missing_path()),
     }
 }
