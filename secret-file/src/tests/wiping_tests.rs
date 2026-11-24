@@ -81,7 +81,7 @@ fn a_resolved_file_is_wiped_before_it_is_freed() {
 #[test]
 fn growing_reads_wipe_every_old_buffer_and_the_resolved_value() {
     let mut len = 0;
-    let freed = WATCH.armed(CANARY, || {
+    let freed = WATCH.armed_here(CANARY, || {
         let held = read_bounded(&mut Canary::of(40_000, false), 0, "/growing")
             .expect("the reader resolves");
         len = held.len();
@@ -99,7 +99,7 @@ fn growing_reads_wipe_every_old_buffer_and_the_resolved_value() {
 #[test]
 fn a_read_failure_wipes_all_bytes_already_read() {
     let mut kind = None;
-    let freed = WATCH.armed(CANARY, || {
+    let freed = WATCH.armed_here(CANARY, || {
         let error = read_bounded(&mut Canary::of(40_000, true), 0, "/failing")
             .expect_err("the reader fails after yielding material");
         kind = Some(error.kind);
@@ -134,6 +134,33 @@ fn a_stated_length_reads_into_one_buffer() {
     });
     assert_eq!(freed.allocs, 1, "one buffer held the bytes: {freed:?}");
     assert_eq!(got.expect("ran").expect("resolves").len(), 20_000);
+}
+
+/// No read is lent more than `READ_MAX` bytes, however large the stated length: each read wipes the
+/// part of its loan it did not fill, so a short-reading filesystem must not re-zero the whole buffer
+/// per read.
+#[test]
+fn no_read_is_lent_more_than_the_read_cap() {
+    struct Widest<R> {
+        inner: R,
+        widest: usize,
+    }
+    impl<R: std::io::Read> std::io::Read for Widest<R> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            self.widest = self.widest.max(out.len());
+            let n = out.len().min(READ_MAX / 4);
+            self.inner.read(&mut out[..n])
+        }
+    }
+
+    let stated = 2 * READ_MAX;
+    let mut reader = Widest {
+        inner: Canary::of(stated, false),
+        widest: 0,
+    };
+    let held = read_bounded(&mut reader, stated as u64, "/short-reads").expect("resolves");
+    assert_eq!(held.len(), stated);
+    assert_eq!(reader.widest, READ_MAX, "every loan is capped at READ_MAX");
 }
 
 #[test]

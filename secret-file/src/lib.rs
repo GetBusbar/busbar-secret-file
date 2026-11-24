@@ -131,12 +131,17 @@ fn read_file(path: &str) -> SecretResult<SecureVec> {
 /// The least a buffer grows by once a reader outruns the length it stated.
 const GROW: usize = 8192;
 
+/// The most one read is lent. Each read wipes the part of its loan it did not fill, so a reader that
+/// returns short reads (FUSE, 9p) would otherwise re-zero the whole rest of a large buffer per read.
+const READ_MAX: usize = 1 << 16;
+
 /// The bounded, wiped read loop of [`read_file`], over any reader: `hint` is the length the opened
 /// handle stated. It sizes the ONE buffer the bytes are read straight into, plus the byte the
-/// end-of-file read lands in; a reader may yield more or fewer bytes than it. There is no separate
-/// read chunk: a file that keeps its stated length is read into exactly one zeroizing allocation
-/// and copied nowhere. A reader that outruns it moves its live bytes into a fresh, larger block and
-/// wipes the old one whole, so no generation of the buffer is freed holding file bytes.
+/// end-of-file read lands in; a reader may yield more or fewer bytes than it. Each read is lent at
+/// most [`READ_MAX`] bytes of that buffer, never a separate chunk: a file that keeps its stated length
+/// is read into exactly one zeroizing allocation and copied nowhere. A reader that outruns it moves
+/// its live bytes into a fresh, larger block and wipes the old one whole, so no generation of the
+/// buffer is freed holding file bytes.
 fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResult<SecureVec> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     let overflow = |_| io(std::io::ErrorKind::OutOfMemory.into());
@@ -161,7 +166,8 @@ fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResu
             0 => GROW,
             available => available,
         }
-        .min(limit - len);
+        .min(limit - len)
+        .min(READ_MAX);
         let n = match buf
             .read_into(room, Tail::Wipe, |lent| r.read(lent))
             .map_err(overflow)?
