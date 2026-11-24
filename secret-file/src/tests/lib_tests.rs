@@ -780,7 +780,6 @@ fn the_borrowed_reference_reading_matches_the_map_reading_for_every_shape() {
         b"{\"path\":\"\xff\"}",
         b"{\"path\":\"/p/\\u00e4\\n\"}",
         br#"{"path":"A","x":1e400}"#,
-        // An escape in the path: read by the map, the same answer.
         br#"{"path":"/p/\"q\"/\\b"}"#,
     ];
     for bytes in corpus {
@@ -816,26 +815,23 @@ fn a_plain_reference_borrows_its_path_from_the_settings_bytes() {
     }
 }
 
-/// An escape in the key or in the path leaves the borrowed reading: the map reads it, and the
-/// answer is the decoded path.
+/// An escaped path is decoded as an owned string. A plain path can borrow even with an escaped key.
 #[test]
 fn an_escaped_reference_answers_the_decoded_path() {
-    assert_eq!(sole_path(br#"{"path":"/p/\"q\"/\\b"}"#), None);
-    assert_eq!(
-        reference(br#"{"path":"/p/\"q\"/\\b"}"#).expect("names the path"),
-        "/p/\"q\"/\\b"
-    );
+    assert!(matches!(
+        sole_path(br#"{"path":"/p/\"q\"/\\b"}"#),
+        Some(Cow::Owned(path)) if path == "/p/\"q\"/\\b"
+    ));
     // The key `path` with its `t` written as a JSON unicode escape (backslash, `u0074`).
     let escaped_key = [&br#"{"pa\"#[..], br#"u0074h":"/run/secrets/x"}"#].concat();
     assert!(
         escaped_key.windows(2).any(|w| w == br"\u"),
         "the key holds the escape"
     );
-    assert_eq!(sole_path(&escaped_key), None);
-    assert_eq!(
-        reference(&escaped_key).expect("names the path"),
-        "/run/secrets/x"
-    );
+    assert!(matches!(
+        sole_path(&escaped_key),
+        Some(Cow::Borrowed("/run/secrets/x"))
+    ));
 }
 
 /// The one-buffer `shown` names every path exactly as the per-character build it replaced did.

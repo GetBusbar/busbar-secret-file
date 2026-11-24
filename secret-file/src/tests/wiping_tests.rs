@@ -135,3 +135,14 @@ fn a_stated_length_reads_into_one_buffer() {
     assert_eq!(freed.allocs, 1, "one buffer held the bytes: {freed:?}");
     assert_eq!(got.expect("ran").expect("resolves").len(), 20_000);
 }
+
+#[test]
+fn growth_near_the_read_limit_caps_the_allocation() {
+    use std::io::Read as _;
+
+    let mut reader = std::io::repeat(0xa5).take(HARD_MAX_BYTES);
+    let held = read_bounded(&mut reader, HARD_MAX_BYTES - 1, "/growing")
+        .expect("the reader resolves at the bound");
+    assert_eq!(held.len(), MAX);
+    assert_eq!(held.capacity(), MAX + 1);
+}

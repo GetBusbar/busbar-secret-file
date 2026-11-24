@@ -13,7 +13,7 @@ use busbar_plugin_abi::fail::Fail;
 use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+use busbar_plugin_abi::records::{record_size, tag, Full, Records, Reply, Writer};
 use busbar_plugin_abi::{secret, Secret};
 
 /// The JSON Schema of this plugin's own instance settings: none (an empty object). Core validates the bag
@@ -65,12 +65,11 @@ impl Open for File {
 
 impl Secret for File {
     async fn resolve(&self, _h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
-        // The path is read in place (borrowed from the request, never copied) and the file is read inside the
-        // same borrow: nothing of the request outlives `with`.
+        // Read the file while an unescaped path can still borrow from the request.
         reference.with(|request| {
             let path = crate::reference(settings(request))?;
             let material = crate::resolve_path(&path)?;
-            let mut reply = Reply::with_capacity(material.len() + 64);
+            let mut reply = Reply::with_capacity(record_size(material.len()).ok_or(Full)?);
             reply.put(secret::tag::VALUE, &material)?;
             Ok(reply)
         })
