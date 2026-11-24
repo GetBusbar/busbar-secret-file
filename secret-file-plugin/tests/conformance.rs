@@ -40,17 +40,13 @@ fn the_secret_suite_holds_for_this_plugin() {
     // Never created: a well-formed reference naming nothing, which the suite requires to be REFUSED R_NOT_FOUND.
     let absent = reference(&dir.join("busbar-suite-no-such-secret-7f3a"));
     std::fs::write(&present, VALUE).expect("the present fixture");
-    let known = [(reference(&present), VALUE.to_vec())];
-    let known: Vec<(&[u8], &[u8])> = known
-        .iter()
-        .map(|(r, v)| (r.as_slice(), v.as_slice()))
-        .collect();
+    let present = reference(&present);
 
     suites::secret(
         &PLUGIN,
         b"{}",
         FakeNeeds::new(),
-        &known,
+        &[(present.as_slice(), VALUE)],
         &[absent.as_slice()],
     );
 

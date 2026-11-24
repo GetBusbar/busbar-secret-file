@@ -20,6 +20,9 @@ use crate::{settings_of, KEY, WORD};
 /// # Errors
 /// REFUSED R_CONFIG: malformed JSON, a JSON value that is not an object, or an object naming any setting.
 pub(crate) fn settle(config: &[u8]) -> Result<(), Fail> {
+    if matches!(config, b"" | b"{}") {
+        return Ok(());
+    }
     let why = match settings_of(config) {
         Ok(settings) => match settings.keys().next() {
             None => return Ok(()),

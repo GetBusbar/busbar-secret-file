@@ -41,12 +41,14 @@ pub(crate) const WORD: &str = "file";
 /// The settings key the sugar's value lands under (`{ file: X }` → `settings.path`).
 pub(crate) const KEY: &str = "path";
 
-/// The most bytes one secret may answer: a reply is capped at 16 MiB (the SDK's `Reply`), less its record
-/// head and padding. The read refuses a larger file itself so the refusal names the path.
-pub(crate) const HARD_MAX_BYTES: u64 = (16 << 20) - 64;
+/// The SDK's reply cap, also advertised to the host.
+const MAX_REPLY_BYTES: u64 = 16 << 20;
+
+/// The file body limit leaves room for record framing. An oversized file gets a refusal naming its path.
+const HARD_MAX_BYTES: u64 = MAX_REPLY_BYTES - 64;
 
 /// [`HARD_MAX_BYTES`] as a length.
-const MAX: usize = HARD_MAX_BYTES as usize;
+const MAX_SECRET_LEN: usize = HARD_MAX_BYTES as usize;
 
 /// `path` as a refusal names it: control characters (a kept newline, a CR, an ESC) escaped, so
 /// the refusal stays one well-formed line; any other path reads exactly as written. Written
@@ -68,7 +70,7 @@ impl std::fmt::Display for Shown<'_> {
     }
 }
 
-/// The refusal a file above [`MAX`] reads as: the path and the bound, never the content.
+/// The refusal a file above [`MAX_SECRET_LEN`] reads as: the path and the bound, never the content.
 fn over_bound(path: &str) -> SecretModuleError {
     let path = Shown(path);
     SecretModuleError::invalid(format!(
@@ -79,11 +81,12 @@ fn over_bound(path: &str) -> SecretModuleError {
 
 /// The refusal of a path that is not a regular file: INVALID, naming the path once.
 fn not_regular(path: &str, md: &std::fs::Metadata) -> SecretModuleError {
+    let file_type = md.file_type();
     #[cfg(unix)]
-    let socket = std::os::unix::fs::FileTypeExt::is_socket(&md.file_type());
+    let socket = std::os::unix::fs::FileTypeExt::is_socket(&file_type);
     #[cfg(not(unix))]
     let socket = false;
-    let kind = if md.is_dir() {
+    let kind = if file_type.is_dir() {
         "a directory"
     } else if socket {
         "a socket"
@@ -118,10 +121,11 @@ fn read_file(path: &str) -> SecretResult<SecureVec> {
     if !md.is_file() {
         return Err(not_regular(path, &md));
     }
-    if md.len() > HARD_MAX_BYTES {
+    let len = md.len();
+    if len > HARD_MAX_BYTES {
         return Err(over_bound(path));
     }
-    read_bounded(&mut file, md.len(), path)
+    read_bounded(&mut file, len, path)
 }
 
 /// The least a buffer grows by once a reader outruns the length it stated.
@@ -136,26 +140,28 @@ const GROW: usize = 8192;
 fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResult<SecureVec> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     let overflow = |_| io(std::io::ErrorKind::OutOfMemory.into());
-    let limit = MAX + 1;
+    let limit = MAX_SECRET_LEN + 1;
 
-    // The stated length plus the byte the end-of-file read lands in, never past the bound's own
-    // `MAX + 1` (room enough to see a reader run past it).
+    // Include an extra byte to detect when the file runs past its stated length or the limit.
     let first = usize::try_from(hint)
-        .unwrap_or(MAX)
+        .unwrap_or(MAX_SECRET_LEN)
         .saturating_add(1)
         .min(limit);
     let mut buf = SecureVec::with_capacity(first).map_err(overflow)?;
     loop {
         let len = buf.len();
-        let mut available = buf.capacity() - len;
-        if available == 0 && len > limit / 2 {
-            // SecureVec normally doubles its capacity. Cap the final growth at the read limit.
-            let mut grown = SecureVec::with_capacity(limit).map_err(overflow)?;
-            grown.extend(&buf).map_err(overflow)?;
-            buf = grown;
-            available = limit - len;
+        let room = match buf.capacity() - len {
+            0 if len > limit / 2 => {
+                // SecureVec normally doubles its capacity. Cap the final growth at the read limit.
+                let mut grown = SecureVec::with_capacity(limit).map_err(overflow)?;
+                grown.extend(&buf).map_err(overflow)?;
+                buf = grown;
+                limit - len
+            }
+            0 => GROW,
+            available => available,
         }
-        let room = if available == 0 { GROW } else { available }.min(limit - len);
+        .min(limit - len);
         let n = match buf
             .read_into(room, Tail::Wipe, |lent| r.read(lent))
             .map_err(overflow)?
@@ -167,7 +173,7 @@ fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResu
         if n == 0 {
             break;
         }
-        if buf.len() > MAX {
+        if buf.len() > MAX_SECRET_LEN {
             return Err(over_bound(path));
         }
     }
@@ -218,7 +224,7 @@ pub(crate) fn reference(bytes: &[u8]) -> SecretResult<Cow<'_, str>> {
     match sole_path(bytes) {
         Some(path) if !path.trim_start().is_empty() => Ok(path),
         Some(_) => Err(missing_path()),
-        None => reference_path(&settings_of(bytes)?).map(|p| Cow::Owned(p.to_owned())),
+        None => reference_path(settings_of(bytes)?).map(Cow::Owned),
     }
 }
 
@@ -284,9 +290,9 @@ fn missing_path() -> SecretModuleError {
     )
 }
 
-pub(crate) fn reference_path(
-    settings: &serde_json::Map<String, serde_json::Value>,
-) -> SecretResult<&str> {
+fn reference_path(
+    mut settings: serde_json::Map<String, serde_json::Value>,
+) -> SecretResult<String> {
     if let Some(other) = settings.keys().find(|k| k.as_str() != KEY) {
         let other = other.escape_debug();
         return Err(SecretModuleError::invalid(format!(
@@ -294,8 +300,8 @@ pub(crate) fn reference_path(
              settings.path (fail-closed)"
         )));
     }
-    match settings.get(KEY).and_then(|v| v.as_str()) {
-        Some(p) if !p.trim_start().is_empty() => Ok(p),
+    match settings.remove(KEY) {
+        Some(serde_json::Value::String(path)) if !path.trim_start().is_empty() => Ok(path),
         _ => Err(missing_path()),
     }
 }

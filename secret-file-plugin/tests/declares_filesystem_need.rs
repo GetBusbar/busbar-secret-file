@@ -5,7 +5,7 @@
 //! need `filesystem` under `[package.metadata.busbar]` (CI rule S10): file access is allowed by the
 //! declared need, never by repository name. The cdylib crate next to it opens no path and declares none.
 
-fn needs_of(manifest: &str) -> Vec<String> {
+fn needs_of(manifest: &str) -> Vec<&str> {
     let mut in_table = false;
     for line in manifest.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -21,7 +21,7 @@ fn needs_of(manifest: &str) -> Vec<String> {
                     .next()
                     .unwrap_or("")
                     .split(',')
-                    .map(|s| s.trim().trim_matches('"').to_string())
+                    .map(|s| s.trim().trim_matches('"'))
                     .filter(|s| !s.is_empty())
                     .collect();
             }
@@ -34,5 +34,5 @@ fn needs_of(manifest: &str) -> Vec<String> {
 fn declares_filesystem_need() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../secret-file/Cargo.toml");
     let manifest = std::fs::read_to_string(&path).expect("read secret-file/Cargo.toml");
-    assert_eq!(needs_of(&manifest), vec!["filesystem".to_string()]);
+    assert_eq!(needs_of(&manifest), ["filesystem"]);
 }
