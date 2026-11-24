@@ -51,6 +51,8 @@ impl Open for File {
             .max_out(OUT_MAX)
             .ceiling_us(secret::M_RESOLVE, RESOLVE_CEILING_US)
             .item_text(secret::tag::D_REF_SCHEMA, REF_SCHEMA);
+        // No operator instance settings and no network: core may resolve its references at `--validate`.
+        secret::resolves_offline(d);
         secret::sugar(
             d,
             secret::SUGAR_ROLE_PATH,
