@@ -7,7 +7,7 @@
 use busbar_plugin_abi::fail::{failed, refused, Fail};
 
 /// What a read refused as. The code core sees is [`Fail`]'s; core alone decides whether to retry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SecretErrorKind {
     /// The file does not exist: REFUSED R_NOT_FOUND.
     NotFound,
@@ -21,7 +21,7 @@ pub(crate) enum SecretErrorKind {
 }
 
 /// A refusal: its kind and a text naming the path, never the content.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct SecretModuleError {
     pub(crate) kind: SecretErrorKind,
     pub(crate) message: String,

@@ -25,9 +25,6 @@ pub(crate) const INSTANCE_SCHEMA: &str =
 /// with no NUL.
 pub(crate) const REF_SCHEMA: &str = r#"{"type":"object","required":["path"],"additionalProperties":false,"properties":{"path":{"type":"string","pattern":"^/[^\\u0000]*$"}}}"#;
 
-/// The answer's own bound: the most one `resolve` may answer. Core clamps it to its own ceiling.
-const OUT_MAX: u64 = crate::HARD_MAX_BYTES + 64;
-
 /// The wall-clock ceiling of one `resolve` (a read of a local file, up to the bound), in microseconds.
 const RESOLVE_CEILING_US: u64 = 10_000_000;
 
@@ -48,7 +45,7 @@ impl Open for File {
 
     fn describe(d: &mut Describe<'_>) {
         d.schema(INSTANCE_SCHEMA)
-            .max_out(OUT_MAX)
+            .max_out(crate::MAX_REPLY_BYTES)
             .ceiling_us(secret::M_RESOLVE, RESOLVE_CEILING_US)
             .item_text(secret::tag::D_REF_SCHEMA, REF_SCHEMA);
         secret::sugar(

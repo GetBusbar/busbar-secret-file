@@ -32,8 +32,8 @@ fn path(p: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
 }
 
 /// A reference's settings resolved to the file's bytes: the reference judged, then the file read.
-fn resolve(settings: &serde_json::Map<String, serde_json::Value>) -> SecretResult<SecureVec> {
-    resolve_path(reference_path(settings)?)
+fn resolve(settings: serde_json::Map<String, serde_json::Value>) -> SecretResult<SecureVec> {
+    resolve_path(&reference_path(settings)?)
 }
 
 /// A path as a refusal names it.
@@ -45,15 +45,13 @@ fn shown(path: &str) -> String {
 fn a_file_resolves_byte_for_byte_untrimmed() {
     let p = temp_path("ok");
     std::fs::write(&p, b"file-secret\n").unwrap();
-    let shared: busbar_plugin_abi::secure::SecureVec = resolve(&path(&p)).expect("resolves");
-    assert_eq!(shared.as_slice(), b"file-secret\n");
     assert_eq!(
-        resolve(&path(&p)).expect("resolves").as_slice(),
+        resolve(path(&p)).expect("resolves").as_slice(),
         b"file-secret\n"
     );
     std::fs::write(&p, [0u8, 0xff, 0x10]).unwrap();
     assert!(
-        resolve(&path(&p)).expect("resolves").as_slice() == [0u8, 0xff, 0x10],
+        resolve(path(&p)).expect("resolves").as_slice() == [0u8, 0xff, 0x10],
         "binary keeps resolving"
     );
     let _ = std::fs::remove_file(&p);
@@ -65,7 +63,7 @@ fn a_file_resolves_byte_for_byte_untrimmed() {
 fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
     let p = temp_path("empty");
     std::fs::write(&p, b"").unwrap();
-    let e = resolve(&path(&p)).expect_err("refused");
+    let e = resolve(path(&p)).expect_err("refused");
     let d = p.display();
     assert_eq!(
         e.message,
@@ -76,7 +74,7 @@ fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     std::fs::write(&p, b" \n\t").unwrap();
     assert!(
-        resolve(&path(&p))
+        resolve(path(&p))
             .expect("a blank file resolves, as in 1.5.5")
             .as_slice()
             == b" \n\t"
@@ -87,7 +85,7 @@ fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
 #[test]
 fn a_missing_file_is_not_found_naming_the_path() {
     let p = temp_path("missing");
-    let e = resolve(&path(&p)).expect_err("refused");
+    let e = resolve(path(&p)).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::NotFound);
     assert!(
         e.message
@@ -104,7 +102,7 @@ fn a_large_file_resolves_whole_as_1_5_5_read_it() {
         .map(|i| b'a' + (i % 26) as u8)
         .collect();
     std::fs::write(&p, &large).unwrap();
-    assert_eq!(resolve(&path(&p)).expect("resolves").as_slice(), large);
+    assert_eq!(resolve(path(&p)).expect("resolves").as_slice(), large);
     let _ = std::fs::remove_file(&p);
 }
 
@@ -135,7 +133,7 @@ fn a_file_above_the_answer_bound_is_refused_naming_the_path() {
     let f = std::fs::File::create(&p).unwrap();
     f.set_len(HARD_MAX_BYTES + 1).unwrap();
     drop(f);
-    let e = resolve(&path(&p)).expect_err("refused");
+    let e = resolve(path(&p)).expect_err("refused");
     std::fs::remove_file(&p).ok();
     assert_eq!(e.message, over_bound_text(&p.display().to_string()));
     assert_eq!(e.kind, SecretErrorKind::Invalid);
@@ -148,14 +146,11 @@ fn a_file_at_the_answer_bound_resolves_whole() {
     let f = std::fs::File::create(&p).unwrap();
     f.set_len(HARD_MAX_BYTES).unwrap();
     drop(f);
-    let got = resolve(&path(&p));
+    let got = resolve(path(&p));
     std::fs::remove_file(&p).ok();
     let got = got.expect("a file at the bound resolves");
     assert_eq!(got.len() as u64, HARD_MAX_BYTES);
-    assert!(
-        got.as_slice() == vec![0_u8; got.len()],
-        "the file's bytes, whole"
-    );
+    assert!(got.iter().all(|&byte| byte == 0), "the file's bytes, whole");
 }
 
 #[cfg(unix)]
@@ -191,7 +186,7 @@ fn a_fifo_is_refused_at_once_never_waited_on() {
 fn a_directory_is_refused_as_not_a_regular_file() {
     let d = temp_path("dir");
     std::fs::create_dir_all(&d).unwrap();
-    let e = resolve(&path(&d)).expect_err("refused");
+    let e = resolve(path(&d)).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert!(
         e.message
@@ -209,7 +204,7 @@ fn a_symlink_to_a_regular_file_still_resolves() {
     std::fs::write(&target, b"via-link").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
     assert_eq!(
-        resolve(&path(&link)).expect("resolves").as_slice(),
+        resolve(path(&link)).expect("resolves").as_slice(),
         b"via-link"
     );
     let _ = std::fs::remove_file(&link);
@@ -224,7 +219,7 @@ fn a_missing_or_blank_path_is_invalid() {
         m
     };
     for s in [serde_json::Map::new(), blank("  "), blank("\t\n")] {
-        let e = resolve(&s).expect_err("refused");
+        let e = resolve(s).expect_err("refused");
         assert_eq!(e.kind, SecretErrorKind::Invalid);
         assert_eq!(
             e.message,
@@ -310,7 +305,7 @@ fn a_length_no_allocation_can_hold_is_refused_not_an_abort() {
     let file = std::fs::File::create(&at).unwrap();
     file.set_len(1 << 43).expect("a sparse file of that length");
     drop(file);
-    let e = resolve(&path(&at)).expect_err("refused");
+    let e = resolve(path(&at)).expect_err("refused");
     std::fs::remove_file(&at).ok();
     assert_eq!(e.message, over_bound_text(&at.display().to_string()));
 }
@@ -340,7 +335,7 @@ fn a_file_longer_than_its_stated_length_resolves_whole() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let stated = std::fs::metadata(&at).map(|m| (m.is_file(), m.len()));
-    let read = resolve(&path(&at));
+    let read = resolve(path(&at));
     let _ = child.kill();
     let _ = child.wait();
     assert_eq!(
@@ -363,7 +358,7 @@ fn a_file_longer_than_its_stated_length_resolves_whole() {
 fn a_non_regular_file_refusal_names_the_path_once() {
     let d = temp_path("dir-once");
     std::fs::create_dir_all(&d).unwrap();
-    let e = resolve(&path(&d)).expect_err("refused");
+    let e = resolve(path(&d)).expect_err("refused");
     let _ = std::fs::remove_dir(&d);
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert_eq!(
@@ -382,7 +377,7 @@ fn a_reference_naming_another_setting_is_invalid_naming_it() {
     std::fs::write(&p, b"v").unwrap();
     let mut s = path(&p);
     s.insert("key".into(), "X".into());
-    let e = resolve(&s).expect_err("refused");
+    let e = resolve(s).expect_err("refused");
     let _ = std::fs::remove_file(&p);
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert_eq!(
@@ -398,7 +393,7 @@ fn a_reference_naming_another_setting_is_invalid_naming_it() {
 fn a_misspelled_path_key_is_named_in_the_refusal() {
     let mut s = serde_json::Map::new();
     s.insert("paht".into(), "/x".into());
-    let e = resolve(&s).expect_err("refused");
+    let e = resolve(s).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert!(e.message.contains("settings.paht"), "{}", e.message);
 }
@@ -454,7 +449,7 @@ fn an_unopenable_directory_is_refused_as_a_directory() {
     let d = temp_path("dir-denied");
     std::fs::create_dir_all(&d).unwrap();
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let e = resolve(&path(&d));
+    let e = resolve(path(&d));
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
     let _ = std::fs::remove_dir(&d);
     let e = e.expect_err("refused");
@@ -480,7 +475,7 @@ fn an_unreadable_regular_file_is_refused_as_denied() {
     std::fs::write(&f, b"s3cret").unwrap();
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
     let denied = std::fs::File::open(&f).expect_err("0o000 is unreadable");
-    let e = resolve(&path(&f));
+    let e = resolve(path(&f));
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     let _ = std::fs::remove_file(&f);
     let e = e.expect_err("refused");
@@ -546,12 +541,12 @@ impl std::io::Read for Repeat {
     }
 }
 
-/// The mid-read bound: a reader that outruns a stated length of 0 is refused one byte past MAX,
+/// The mid-read bound: a reader that reports length 0 is refused one byte past the limit,
 /// naming the path.
 #[test]
 fn a_reader_past_the_bound_mid_read_is_refused_naming_the_path() {
     let mut r = Repeat {
-        left: MAX + 1,
+        left: MAX_SECRET_LEN + 1,
         byte: b'z',
         then_err: false,
     };
@@ -560,18 +555,18 @@ fn a_reader_past_the_bound_mid_read_is_refused_naming_the_path() {
     assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
 
-/// NEGATIVE CONTROL for the mid-read bound: exactly MAX bytes against a stated length of 0
+/// NEGATIVE CONTROL for the mid-read bound: exactly the limit against a stated length of 0
 /// resolves whole.
 #[test]
 fn a_reader_at_the_bound_mid_read_resolves_whole() {
     let mut r = Repeat {
-        left: MAX,
+        left: MAX_SECRET_LEN,
         byte: b'q',
         then_err: false,
     };
     let got = read_bounded(&mut r, 0, "/p/at").expect("resolves");
-    assert_eq!(got.len(), MAX);
-    assert_eq!(got.as_slice(), vec![b'q'; MAX]);
+    assert_eq!(got.len(), MAX_SECRET_LEN);
+    assert!(got.iter().all(|&byte| byte == b'q'));
 }
 
 /// An I/O error after some bytes is refused with the io text, kind by [`io_refusal`].
@@ -597,16 +592,7 @@ fn a_reader_failing_mid_read_is_refused_with_the_io_text() {
 #[test]
 fn a_reader_longer_than_its_hint_grows_and_resolves_whole() {
     let data: Vec<u8> = (0..100_000_u32).map(|i| (i % 251) as u8).collect();
-    struct Slice<'a>(&'a [u8]);
-    impl std::io::Read for Slice<'_> {
-        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-            let n = self.0.len().min(out.len());
-            out[..n].copy_from_slice(&self.0[..n]);
-            self.0 = &self.0[n..];
-            Ok(n)
-        }
-    }
-    let got = read_bounded(&mut Slice(&data), 10, "/p/grow").expect("resolves");
+    let got = read_bounded(&mut data.as_slice(), 10, "/p/grow").expect("resolves");
     assert_eq!(got.len(), data.len());
     assert_eq!(got.as_slice(), data);
 }
@@ -617,11 +603,14 @@ fn an_extra_setting_precedes_missing_or_blank_path_but_plain_missing_keeps_its_w
         (serde_json::json!({"paht":"/x"}), "paht"),
         (serde_json::json!({"path":"  ","key":"X"}), "key"),
     ] {
-        let error = resolve(value.as_object().unwrap()).expect_err("refused");
+        let serde_json::Value::Object(settings) = value else {
+            unreachable!("fixture settings are an object");
+        };
+        let error = resolve(settings).expect_err("refused");
         assert_eq!(error.kind, SecretErrorKind::Invalid);
         assert_eq!(error.message, format!("secret module 'file' does not take settings.{extra}; a reference names only settings.path (fail-closed)"));
     }
-    let error = resolve(&serde_json::Map::new()).expect_err("plain missing path refuses");
+    let error = resolve(serde_json::Map::new()).expect_err("plain missing path refuses");
     assert_eq!(error.message, "secret module 'file' requires settings.path naming the file (e.g. `{ file: /run/secrets/x }` or `{ module: file, settings: { path: /run/secrets/x } }`)");
 }
 
@@ -640,7 +629,7 @@ fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
         .expect("mkfifo runs");
     assert!(made.success(), "mkfifo made the fifo");
     std::fs::set_permissions(&fifo, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let e = resolve(&path(&fifo));
+    let e = resolve(path(&fifo));
     let _ = std::fs::remove_file(&fifo);
     let e = e.expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid, "{}", e.message);
@@ -663,7 +652,7 @@ fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
 fn a_setting_key_with_newlines_is_named_escaped_in_a_well_formed_refusal() {
     let mut s = serde_json::Map::new();
     s.insert("a\n\nb".into(), 1.into());
-    let e = reference_path(&s).expect_err("refused");
+    let e = reference_path(s).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert_eq!(
         e.message,
@@ -680,8 +669,8 @@ fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
     let missing = temp_path("ctl-missing");
     let raw = format!("{}\n\u{1b}[2J\r", missing.display());
     let mut settings = serde_json::Map::new();
-    settings.insert("path".into(), raw.clone().into());
-    let e = resolve(&settings).expect_err("refused");
+    settings.insert("path".into(), raw.into());
+    let e = resolve(settings).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::NotFound, "{}", e.message);
     assert!(!e.message.chars().any(char::is_control), "{:?}", e.message);
     assert!(
@@ -698,7 +687,7 @@ fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
     {
         let empty = temp_path("ctl-empty\n");
         std::fs::write(&empty, b"").unwrap();
-        let e = resolve(&path(&empty)).expect_err("refused");
+        let e = resolve(path(&empty)).expect_err("refused");
         let _ = std::fs::remove_file(&empty);
         assert_eq!(e.kind, SecretErrorKind::Invalid, "{}", e.message);
         assert!(e.message.contains("EMPTY"), "{:?}", e.message);
@@ -721,7 +710,7 @@ fn a_socket_is_refused_as_a_socket() {
     let sock = temp_path("sock");
     let _ = std::fs::remove_file(&sock);
     let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind the socket");
-    let e = resolve(&path(&sock));
+    let e = resolve(path(&sock));
     drop(listener);
     let _ = std::fs::remove_file(&sock);
     let e = e.expect_err("refused");
@@ -742,7 +731,7 @@ fn a_non_blank_path_is_opened_untrimmed() {
     let spaced = dir.join(" key ");
     std::fs::write(&spaced, b"spaced").unwrap();
     std::fs::write(dir.join("key"), b"trimmed").unwrap();
-    let got = resolve(&path(&spaced));
+    let got = resolve(path(&spaced));
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(got.expect("resolves").as_slice(), b"spaced");
 }
@@ -783,7 +772,7 @@ fn the_borrowed_reference_reading_matches_the_map_reading_for_every_shape() {
         br#"{"path":"/p/\"q\"/\\b"}"#,
     ];
     for bytes in corpus {
-        let map = settings_of(bytes).and_then(|s| reference_path(&s).map(str::to_owned));
+        let map = settings_of(bytes).and_then(reference_path);
         let fast = reference(bytes).map(Cow::into_owned);
         match (map, fast) {
             (Ok(a), Ok(b)) => assert_eq!(a, b, "{:?}", String::from_utf8_lossy(bytes)),

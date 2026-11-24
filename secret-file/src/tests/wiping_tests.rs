@@ -113,7 +113,7 @@ fn a_read_failure_wipes_all_bytes_already_read() {
 fn a_read_past_the_bound_wipes_all_bytes_already_read() {
     let mut kind = None;
     let freed = WATCH.armed(CANARY, || {
-        let error = read_bounded(&mut Canary::of(MAX + 1, false), 0, "/over-bound")
+        let error = read_bounded(&mut Canary::of(MAX_SECRET_LEN + 1, false), 0, "/over-bound")
             .expect_err("the reader is refused at the bound");
         kind = Some(error.kind);
     });
@@ -143,6 +143,6 @@ fn growth_near_the_read_limit_caps_the_allocation() {
     let mut reader = std::io::repeat(0xa5).take(HARD_MAX_BYTES);
     let held = read_bounded(&mut reader, HARD_MAX_BYTES - 1, "/growing")
         .expect("the reader resolves at the bound");
-    assert_eq!(held.len(), MAX);
-    assert_eq!(held.capacity(), MAX + 1);
+    assert_eq!(held.len(), MAX_SECRET_LEN);
+    assert_eq!(held.capacity(), MAX_SECRET_LEN + 1);
 }
