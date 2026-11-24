@@ -153,6 +153,17 @@ fn a_file_at_the_answer_bound_resolves_whole() {
     assert!(got.iter().all(|&byte| byte == 0), "the file's bytes, whole");
 }
 
+/// The bound leaves room for the framing: a file at `HARD_MAX_BYTES` answers as one VALUE record
+/// that still fits the reply cap the plugin advertises (`max_out`).
+#[test]
+fn a_value_at_the_answer_bound_fits_the_advertised_reply_cap() {
+    let framed = busbar_plugin_abi::records::record_size(MAX_SECRET_LEN).expect("no overflow");
+    assert!(
+        framed as u64 <= MAX_REPLY_BYTES,
+        "{framed} bytes framed exceed the {MAX_REPLY_BYTES}-byte reply cap"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_fifo_is_refused_at_once_never_waited_on() {
