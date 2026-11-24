@@ -120,3 +120,40 @@ fn the_former_name_file_is_declared_and_resolves_to_this_plugin() {
         Some(harness.identity())
     );
 }
+
+/// D_RESOLVES_OFFLINE is stated only by the image linked into busbar: core refuses a dropped-in image that
+/// states it (`describe.resolves_offline`), so the `dropped-in` image must leave it out.
+#[test]
+fn only_the_linked_image_states_resolves_offline() {
+    use busbar_plugin_test::suites::harness::Harness;
+
+    let harness = match Harness::admit(&PLUGIN, FakeNeeds::new()) {
+        Ok(harness) => harness,
+        Err(refusal) => panic!("the image was refused at admission: {refusal:?}"),
+    };
+    let described = harness
+        .registry()
+        .described(harness.identity())
+        .expect("the admitted image is described");
+    assert_eq!(
+        described.resolves_offline(),
+        !cfg!(feature = "dropped-in"),
+        "dropped-in feature: {}",
+        cfg!(feature = "dropped-in")
+    );
+}
+
+/// The release image is built `-p busbar-secret-file-plugin --features dropped-in`: the feature must reach the
+/// logic crate, whose describe decides whether D_RESOLVES_OFFLINE is stated.
+#[test]
+fn the_dropped_in_feature_reaches_the_logic_crate() {
+    let manifest = include_str!("../Cargo.toml");
+    let line = manifest
+        .lines()
+        .find(|l| l.trim_start().starts_with("dropped-in ="))
+        .expect("the plugin manifest declares the dropped-in feature");
+    assert!(
+        line.contains("\"busbar-secret-file/dropped-in\""),
+        "dropped-in must forward busbar-secret-file/dropped-in: {line}"
+    );
+}
