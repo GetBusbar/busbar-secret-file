@@ -64,7 +64,9 @@ cargo build --release -p busbar-secret-file-plugin --features dropped-in
 ```
 
 `dropped-in` puts the `busbar_plugin` symbol (`export!`) in the cdylib; a build that links the logic
-crate as a row carries no export symbol.
+crate as a row carries no export symbol. Only the linked row states D_RESOLVES_OFFLINE (core resolves
+its references at `--validate`); `dropped-in` also reaches the logic crate and leaves it out, since core
+refuses a dropped-in image that states it.
 
 ## Tests
 

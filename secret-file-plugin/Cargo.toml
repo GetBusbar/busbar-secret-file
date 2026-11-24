@@ -19,7 +19,8 @@ crate-type = ["cdylib", "rlib"]
 # row, alone or beside others, must carry no export symbol, or two headers in one binary multiply
 # define it under `lto = "fat"`). OFF by default; the dropped-in artifact is the release lib of this
 # package with `--features dropped-in`, produced in its own CI step with no dev units (IF §14, §15.11).
-dropped-in = []
+# It also reaches the logic crate, whose describe then leaves out D_RESOLVES_OFFLINE (compiled-in images only).
+dropped-in = ["busbar-secret-file/dropped-in"]
 
 [dependencies]
 # THE LOGIC, same repo: its `PLUGIN` is the header this image exports.

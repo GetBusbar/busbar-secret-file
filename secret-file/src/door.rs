@@ -48,7 +48,10 @@ impl Open for File {
             .max_out(crate::MAX_REPLY_BYTES)
             .ceiling_us(secret::M_RESOLVE, RESOLVE_CEILING_US)
             .item_text(secret::tag::D_REF_SCHEMA, REF_SCHEMA);
-        // No operator instance settings and no network: core may resolve its references at `--validate`.
+        // No operator instance settings and no network: core may resolve its references at `--validate`. Only
+        // the image compiled into busbar may state it; core refuses a dropped-in image that does
+        // (`describe.resolves_offline`), so the `dropped-in` build leaves it out.
+        #[cfg(not(feature = "dropped-in"))]
         secret::resolves_offline(d);
         secret::sugar(
             d,
