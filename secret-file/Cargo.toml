@@ -43,5 +43,3 @@ needs = ["filesystem"]
 [dev-dependencies]
 jsonschema = { workspace = true }
 
-# The sdk's freed-block wipe watch (`ffi::test_watch`, the canary allocation scan).
-busbar-plugin-sdk = { workspace = true, features = ["test-support"] }

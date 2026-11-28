@@ -226,7 +226,7 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
-    # BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar 9407440ff0ebce8233c64241cf0f4b31c4c52f67 deny.toml: core (the one busbar-plugin-sdk row; no patch forks in a plugin that enables neither sdk json nor memio); a hand edit inside is overwritten
+    # BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar fe200f873340ed8a8b55c4f52b14a17684e107fa deny.toml: core (the one busbar-plugin-sdk row; no patch forks in a plugin that enables neither sdk json nor memio); a hand edit inside is overwritten
     "https://github.com/GetBusbar/busbar.git",
     # END RENDERED by `busbar-release plugin heal`
 ]
