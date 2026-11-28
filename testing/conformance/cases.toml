@@ -3,6 +3,10 @@ kind = "secret"
 
 # Paths below are relative to the repository root (the runner's working directory in CI).
 
+# R131: no unsafe or raw back door in any test-reachable file of this repository.
+[source]
+dir = "../.."
+
 [image]
 # The word `file` must resolve to this plugin (was `registry().identity_of("file")`).
 former_names = ["file"]
@@ -10,6 +14,8 @@ former_names = ["file"]
 [describe]
 name = "busbar-secret-file"
 schema = true
+# The dropped-in image must not state D_RESOLVES_OFFLINE (core refuses it from a dropped-in image).
+absent_items = [0x0182]
 # D_SUGAR (the `file` shorthand) and D_REF_SCHEMA (one reference's schema).
 [[describe.items]]
 tag = 0x0180
@@ -26,7 +32,7 @@ name = "an instance setting is refused (core's D_SCHEMA binder; the plugin's own
 settings = { path = "/x" }
 expect = "refused"
 
-# Resolving a real file (every refusal, the wipe) is judged by the unit tests in secret-file/src/tests.
+# Resolving a real file (every refusal, the freed-block wipe) is judged by the unit tests in secret-file/src/tests.
 [[secret]]
 name = "a regular file resolves byte for byte"
 settings = {}
