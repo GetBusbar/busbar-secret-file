@@ -9,17 +9,32 @@ former_names = ["file"]
 
 [describe]
 name = "busbar-secret-file"
+schema = true
+# D_SUGAR (the `file` shorthand) and D_REF_SCHEMA (one reference's schema).
+[[describe.items]]
+tag = 0x0180
+[[describe.items]]
+tag = 0x0181
 
 [[open]]
 name = "empty settings open"
 settings = {}
 expect = "ok"
 
+[[open]]
+name = "an instance setting is refused (core's D_SCHEMA binder; the plugin's own refusal is a unit test)"
+settings = { path = "/x" }
+expect = "refused"
+
+# Resolving a real file (every refusal, the wipe) is judged by the unit tests in secret-file/src/tests.
 [[secret]]
 name = "a regular file resolves byte for byte"
 settings = {}
 known = [{ reference = { json = { path = "testing/conformance/fixtures/secret.txt" } }, value = "s3cr3t-file-conformance" }]
-absent = [{ json = { path = "testing/conformance/fixtures/busbar-suite-no-such-secret-7f3a" } }]
+absent = [
+  { json = { path = "testing/conformance/fixtures/busbar-suite-no-such-secret-7f3a" } },
+  { json = { path = "/busbar-conformance-no-such-secret-7f3a/none" } },
+]
 
 [[migrate]]
 name = "an empty bag is canonical and a fixed point"
