@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE KIND IMPL: the `file` source on the secret kind (`busbar_plugin_abi::Secret`, IF §8.2). `resolve` reads the
+//! THE KIND IMPL: the `file` source on the secret kind (`busbar_plugin_sdk::Secret`, IF §8.2). `resolve` reads the
 //! file a reference names and answers it as the one VALUE record. Custody (caching, TTL, zeroizing the cached
 //! copy, audit, cycles) is core's; this plugin keeps no cache, redacts nothing and retries nothing.
 //!
@@ -9,12 +9,12 @@
 //! binder validates every reference with it at `--validate`, boot and apply, before anything resolves. The
 //! shorthand `{ file: X }` is declared as one D_SUGAR item.
 
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{record_size, tag, Full, Records, Reply, Writer};
-use busbar_plugin_abi::{secret, Secret};
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{record_size, tag, Full, Records, Reply, Writer};
+use busbar_plugin_sdk::{secret, Secret};
 
 /// The JSON Schema of this plugin's own instance settings: none (an empty object). Core validates the bag
 /// against it before `open`.
@@ -78,7 +78,7 @@ impl Secret for File {
     }
 }
 
-busbar_plugin_abi::plugin!(Secret, File, former_names: "file");
+busbar_plugin_sdk::plugin!(Secret, File, former_names: "file");
 
 /// The reference's `settings` object inside a resolve request: the request is one CONFIG record whose body is
 /// the object (IF 8.2, the loader's `encode_reference`), not the bare object. No leading CONFIG record is no

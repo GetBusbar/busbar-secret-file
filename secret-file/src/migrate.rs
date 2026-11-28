@@ -10,7 +10,7 @@
 //! `Open::settled` (the bag was canonical), and `suites::migrate` runs over `{}` as a fixed point. A reference's
 //! own `settings.path` is judged by core against D_REF_SCHEMA, never here (§8.2).
 
-use busbar_plugin_abi::fail::{refused, Fail};
+use busbar_plugin_sdk::fail::{refused, Fail};
 
 use crate::{settings_of, KEY, WORD};
 

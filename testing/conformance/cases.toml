@@ -1,0 +1,32 @@
+format = "busbar.conformance.cases/1"
+kind = "secret"
+
+# Paths below are relative to the repository root (the runner's working directory in CI).
+
+[image]
+# The word `file` must resolve to this plugin (was `registry().identity_of("file")`).
+former_names = ["file"]
+
+[describe]
+name = "busbar-secret-file"
+
+[[open]]
+name = "empty settings open"
+settings = {}
+expect = "ok"
+
+[[secret]]
+name = "a regular file resolves byte for byte"
+settings = {}
+known = [{ reference = { json = { path = "testing/conformance/fixtures/secret.txt" } }, value = "s3cr3t-file-conformance" }]
+absent = [{ json = { path = "testing/conformance/fixtures/busbar-suite-no-such-secret-7f3a" } }]
+
+[[migrate]]
+name = "an empty bag is canonical and a fixed point"
+bag = {}
+expect = { settled = {} }
+
+[[migrate]]
+name = "a setting is refused as config"
+bag = { path = "/x" }
+expect = { refused = "R_CONFIG" }

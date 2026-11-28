@@ -23,8 +23,8 @@ crate-type = ["rlib"]
 dropped-in = []
 
 [dependencies]
-# The ONE busbar crate a plugin names: the MIN-3 SDK (IF §15 rule 1), pinned by git rev to `.busbar-ref`.
-busbar-plugin-abi = { workspace = true }
+# The ONE busbar crate a plugin names: the plugin SDK, pinned by git rev to `.busbar-ref`.
+busbar-plugin-sdk = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -42,6 +42,4 @@ needs = ["filesystem"]
 
 [dev-dependencies]
 jsonschema = { workspace = true }
-# The safe test host (rule 1b: the only busbar dev-dependency): `Watch`, the wipe-checking allocator.
-busbar-plugin-test = { workspace = true }
 
