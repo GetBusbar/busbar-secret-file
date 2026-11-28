@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// The instance settings as the door judges them (`validate`, `open`, `refresh`).
 fn instance_settings(bytes: &[u8]) -> Result<(), String> {
     crate::migrate::settle(bytes).map_err(|fail| {
-        assert_eq!(fail.code(), busbar_plugin_abi::fail::refused::R_CONFIG);
+        assert_eq!(fail.code(), busbar_plugin_sdk::fail::refused::R_CONFIG);
         fail.text().to_owned()
     })
 }
@@ -157,7 +157,7 @@ fn a_file_at_the_answer_bound_resolves_whole() {
 /// that still fits the reply cap the plugin advertises (`max_out`).
 #[test]
 fn a_value_at_the_answer_bound_fits_the_advertised_reply_cap() {
-    let framed = busbar_plugin_abi::records::record_size(MAX_SECRET_LEN).expect("no overflow");
+    let framed = busbar_plugin_sdk::records::record_size(MAX_SECRET_LEN).expect("no overflow");
     assert!(
         framed as u64 <= MAX_REPLY_BYTES,
         "{framed} bytes framed exceed the {MAX_REPLY_BYTES}-byte reply cap"

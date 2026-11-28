@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE `file` SECRET SOURCE for busbar's `kind: secret` plugin family, on the MIN-3 SDK (`busbar-plugin-abi`).
+//! THE `file` SECRET SOURCE for busbar's `kind: secret` plugin family, on the MIN-3 SDK (`busbar-plugin-sdk`).
 //! This crate is the LOGIC and its header ([`PLUGIN`], from `plugin!`); the dropped-in `cdylib` is the sibling
 //! `busbar-secret-file-plugin` crate, which exports the same header as `busbar_plugin` (`export!`).
 
@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use busbar_plugin_abi::secure::{SecureVec, Tail};
+use busbar_plugin_sdk::secure::{SecureVec, Tail};
 
 mod migrate;
 mod refusal;
