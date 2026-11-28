@@ -30,7 +30,7 @@ edition = "2021"
 rust-version = "1.98"
 license = "Apache-2.0"
 publish = false
-repository = "https://github.com/GetBusbar/busbar.git-secret-file"
+repository = "https://github.com/GetBusbar/busbar-secret-file"
 
 # SDK-SAFE-TEST-HOST §10.6 check 4: no member feature starts with `test` or forwards to a
 # contract test feature or a loader/facade feature (`dropped-in` is the packaging switch).
