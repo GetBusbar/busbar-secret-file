@@ -41,5 +41,7 @@ build-script = "publishes the source owner's refusal-scan test data to the compo
 needs = ["filesystem"]
 
 [dev-dependencies]
+# The wire golden recorder (tests/golden) drives this image through its real entries over the host side.
+busbar-plugin-sdk = { workspace = true, features = ["host"] }
 jsonschema = { workspace = true }
 
