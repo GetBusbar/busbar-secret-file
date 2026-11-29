@@ -58,7 +58,12 @@ impl Secret for File {
         alias: true,
     });
 
-    fn resolve(&self, _cx: Ctx<'_>, reference: &[u8], out: &mut Value<'_>) -> Result<Option<()>, Fail> {
+    fn resolve(
+        &self,
+        _cx: Ctx<'_>,
+        reference: &[u8],
+        out: &mut Value<'_>,
+    ) -> Result<Option<()>, Fail> {
         // Read the file while an unescaped path can still borrow from the reference.
         let path = crate::reference(reference)?;
         out.put(&crate::resolve_path(&path)?)?;
