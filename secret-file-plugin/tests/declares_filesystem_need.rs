@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Verifies `secret-file` declares the `filesystem` capability need in its manifest.
+
+fn needs_of(manifest: &str) -> Vec<&str> {
+    let mut in_table = false;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_table = line == "[package.metadata.busbar]";
+            continue;
+        }
+        if in_table {
+            if let Some(rest) = line.strip_prefix("needs") {
+                let list = rest.trim_start().trim_start_matches('=').trim();
+                return list
+                    .trim_start_matches('[')
+                    .split(']')
+                    .next()
+                    .unwrap_or("")
+                    .split(',')
+                    .map(|s| s.trim().trim_matches('"'))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
+#[test]
+fn declares_filesystem_need() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../secret-file/Cargo.toml");
+    let manifest = std::fs::read_to_string(&path).expect("read secret-file/Cargo.toml");
+    assert_eq!(needs_of(&manifest), ["filesystem"]);
+}
