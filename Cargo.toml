@@ -38,7 +38,7 @@ repository = "https://github.com/GetBusbar/busbar-secret-file"
 # SDK-SAFE-TEST-HOST §10.6 check 4: no member feature starts with `test` or forwards to a
 # contract test feature or a loader/facade feature (`dropped-in` is the packaging switch).
 [workspace.metadata.busbar]
-test-only-features = []
+test-only-features = ["busbar-secret-file/golden"]
 
 # The ONE fleet clippy allowance (coordinator ruling (a), 2026-10-19): every plugin-built ABI literal
 # spreads `..Type::ZERO` (the zero-spread guard, busbar #1207), which a literal naming every field
@@ -62,7 +62,7 @@ large_stack_arrays = "deny"
 large_futures = "deny"
 
 [workspace.dependencies]
-busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "67f043cf57c5a2f1a814b6e7b606ad618abe5187", version = "=1.6.0-rc.2" }
+busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "899f2aec984dd70448187026b31e76a75813c23b", version = "=1.6.0-rc.2" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"

@@ -17,6 +17,9 @@ links = "busbar-source-scan-busbar-secret-file"
 crate-type = ["rlib"]
 
 [features]
+# Test-only (workspace test-only-features): the SDK host side the wire golden recorder drives this image over
+# (the plugin crate's tests/wire_golden.rs). Never in a release graph.
+golden = ["busbar-plugin-sdk/host"]
 # Set only by the dropped-in image (`busbar-secret-file-plugin --features dropped-in` forwards it): that image does
 # not state D_RESOLVES_OFFLINE, which core refuses from any image not compiled into its binary. A build that
 # links this crate as a row leaves it off.
@@ -41,7 +44,5 @@ build-script = "publishes the source owner's refusal-scan test data to the compo
 needs = ["filesystem"]
 
 [dev-dependencies]
-# The wire golden recorder (tests/golden) drives this image through its real entries over the host side.
-busbar-plugin-sdk = { workspace = true, features = ["host"] }
 jsonschema = { workspace = true }
 
