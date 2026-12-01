@@ -27,10 +27,15 @@ name = "empty settings open"
 settings = {}
 expect = "ok"
 
+# Instance settings are judged by the plugin's own `open`/`check`: at this engine core binds and resolves the
+# bag but runs no JSON Schema validator over it (busbar plugin-loader chains.rs `prepare_with_id`: "The D_SCHEMA
+# check is the plugin's own `open`/`check`"), so a setting the D_SCHEMA refuses is the plugin's REFUSED R_CONFIG.
 [[open]]
-name = "an instance setting is refused (core's D_SCHEMA binder; the plugin's own refusal is a unit test)"
+name = "an instance setting is refused config by the plugin"
 settings = { path = "/x" }
-expect = "refused"
+expect = "config"
+code = "R_CONFIG"
+text = "takes no settings; remove settings.path"
 
 # Resolving a real file (every refusal, the freed-block wipe) is judged by the unit tests in secret-file/src/tests.
 [[secret]]
