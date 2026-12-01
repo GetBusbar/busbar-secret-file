@@ -16,4 +16,4 @@ pub use busbar_secret_file::PLUGIN;
 // one macro; its single `#[unsafe(no_mangle)]` is the reviewed exemption (UNSAFE-MIN section 4.2), expanded
 // from the SDK's macro, so this crate writes no `unsafe` and forbids it.
 #[cfg(feature = "dropped-in")]
-busbar_plugin_abi::export!(busbar_secret_file::PLUGIN);
+busbar_plugin_sdk::export!(busbar_secret_file::PLUGIN);

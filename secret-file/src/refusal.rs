@@ -4,7 +4,7 @@
 //! The refusal a read gives, in this plugin's own terms; each maps to one SDK [`Fail`] at the edge
 //! (`door`).
 
-use busbar_plugin_abi::fail::{failed, refused, Fail};
+use busbar_plugin_sdk::fail::{failed, refused, Fail};
 
 /// What a read refused as. The code core sees is [`Fail`]'s; core alone decides whether to retry.
 #[derive(Debug, PartialEq, Eq)]
