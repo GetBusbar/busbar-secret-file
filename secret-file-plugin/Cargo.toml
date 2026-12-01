@@ -25,15 +25,15 @@ dropped-in = ["busbar-secret-file/dropped-in"]
 [dependencies]
 # THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-secret-file = { path = "../secret-file" }
-busbar-plugin-abi = { workspace = true }
+busbar-plugin-sdk = { workspace = true }
 
-[dev-dependencies]
-# The conformance suites (IF §14) and the R131 scan: the only busbar dev-dependency (rule 1b).
-busbar-plugin-test = { workspace = true }
-serde_json = { workspace = true }
 
 [lints]
 workspace = true
 
 [package.metadata.busbar.test-artifacts]
 cdylib = ["BUSBAR_PLUGIN_CDYLIB"]
+
+[dev-dependencies]
+# The wire golden recorder (tests/wire_golden.rs) drives the logic crate's image over the SDK host side.
+busbar-secret-file = { path = "../secret-file", features = ["golden"] }

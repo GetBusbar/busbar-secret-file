@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE KIND IMPL: the `file` source on the secret kind (`busbar_plugin_abi::Secret`, IF §8.2). `resolve` reads the
+//! THE KIND IMPL: the `file` source on the typed secret kind (`busbar_plugin_sdk::typed::secret::Secret`, IF §8.2). `resolve` reads the
 //! file a reference names and answers it as the one VALUE record. Custody (caching, TTL, zeroizing the cached
 //! copy, audit, cycles) is core's; this plugin keeps no cache, redacts nothing and retries nothing.
 //!
@@ -9,12 +9,8 @@
 //! binder validates every reference with it at `--validate`, boot and apply, before anything resolves. The
 //! shorthand `{ file: X }` is declared as one D_SUGAR item.
 
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{record_size, tag, Full, Records, Reply, Writer};
-use busbar_plugin_abi::{secret, Secret};
+use busbar_plugin_sdk::typed::secret::{Role, Secret, Sugar, Value};
+use busbar_plugin_sdk::typed::{Ctx, Describe, Fail, Plugin};
 
 /// The JSON Schema of this plugin's own instance settings: none (an empty object). Core validates the bag
 /// against it before `open`.
@@ -32,61 +28,47 @@ const RESOLVE_CEILING_US: u64 = 10_000_000;
 #[derive(Debug)]
 pub struct File;
 
-impl Open for File {
-    async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        config.with(crate::migrate::settle)?;
-        Ok(File)
-    }
+impl Plugin for File {
+    const SCHEMA: &'static str = INSTANCE_SCHEMA;
 
-    fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        // No endpoint: this source dials nothing.
-        crate::migrate::settle(config)
+    /// The settings are judged (and converted: nothing) by `migrate::settle`; `check` is this too. No endpoint:
+    /// this source dials nothing.
+    fn open(_cx: Ctx<'_>, settings: &[u8]) -> Result<Self, Fail> {
+        crate::migrate::settle(settings).map(|()| File)
     }
 
     fn describe(d: &mut Describe<'_>) {
-        d.schema(INSTANCE_SCHEMA)
-            .max_out(crate::MAX_REPLY_BYTES)
-            .ceiling_us(secret::M_RESOLVE, RESOLVE_CEILING_US)
-            .item_text(secret::tag::D_REF_SCHEMA, REF_SCHEMA);
-        // No operator instance settings and no network: core may resolve its references at `--validate`. Only
-        // the image compiled into busbar may state it; core refuses a dropped-in image that does
-        // (`describe.resolves_offline`), so the `dropped-in` build leaves it out.
-        #[cfg(not(feature = "dropped-in"))]
-        secret::resolves_offline(d);
-        secret::sugar(
-            d,
-            secret::SUGAR_ROLE_PATH,
-            secret::SUGAR_ALIAS,
-            crate::WORD,
-            crate::KEY,
-            "",
-            "the file to read",
-        );
+        d.max_out(crate::MAX_REPLY_BYTES);
     }
 }
 
 impl Secret for File {
-    async fn resolve(&self, _h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
-        // Read the file while an unescaped path can still borrow from the request.
-        reference.with(|request| {
-            let path = crate::reference(settings(request))?;
-            let material = crate::resolve_path(&path)?;
-            let mut reply = Reply::with_capacity(record_size(material.len()).ok_or(Full)?);
-            reply.put(secret::tag::VALUE, &material)?;
-            Ok(reply)
-        })
+    type Pending = ();
+    const REF_SCHEMA: &'static str = REF_SCHEMA;
+    const CEILING_US: u64 = RESOLVE_CEILING_US;
+    /// No operator instance settings and no network: core may resolve its references at `--validate`. Only the
+    /// image compiled into busbar may say so; core refuses a dropped-in image that does.
+    const OFFLINE: bool = !cfg!(feature = "dropped-in");
+    const SUGAR: Option<Sugar> = Some(Sugar {
+        word: crate::WORD,
+        key: crate::KEY,
+        shown: "",
+        names: "the file to read",
+        role: Role::Path,
+        alias: true,
+    });
+
+    fn resolve(
+        &self,
+        _cx: Ctx<'_>,
+        reference: &[u8],
+        out: &mut Value<'_>,
+    ) -> Result<Option<()>, Fail> {
+        // Read the file while an unescaped path can still borrow from the reference.
+        let path = crate::reference(reference)?;
+        out.put(&crate::resolve_path(&path)?)?;
+        Ok(None)
     }
 }
 
-busbar_plugin_abi::plugin!(Secret, File, former_names: "file");
-
-/// The reference's `settings` object inside a resolve request: the request is one CONFIG record whose body is
-/// the object (IF 8.2, the loader's `encode_reference`), not the bare object. No leading CONFIG record is no
-/// settings at all, which the callers refuse (fail-closed).
-fn settings(request: &[u8]) -> &[u8] {
-    Records::new(request)
-        .next()
-        .and_then(Result::ok)
-        .filter(|rec| rec.tag == tag::CONFIG)
-        .map_or(&b""[..], |rec| rec.body)
-}
+busbar_plugin_sdk::typed_plugin!(Secret, File, former_names: "file");
