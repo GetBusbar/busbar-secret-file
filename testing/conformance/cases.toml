@@ -1,0 +1,74 @@
+format = "busbar.conformance.cases/1"
+kind = "secret"
+
+# Paths below are relative to the repository root (the runner's working directory in CI).
+
+# R131: no unsafe or raw back door in any test-reachable file of this repository.
+[source]
+dir = "../.."
+
+[image]
+# The word `file` must resolve to this plugin (was `registry().identity_of("file")`).
+former_names = ["file"]
+
+[describe]
+name = "busbar-secret-file"
+schema = true
+# The dropped-in image must not state D_RESOLVES_OFFLINE (core refuses it from a dropped-in image).
+absent_items = [0x0182]
+# D_SUGAR (the `file` shorthand) and D_REF_SCHEMA (one reference's schema).
+[[describe.items]]
+tag = 0x0180
+[[describe.items]]
+tag = 0x0181
+
+[[open]]
+name = "empty settings open"
+settings = {}
+expect = "ok"
+
+# Instance settings are judged by the plugin's own `open`/`check`: at this engine core binds and resolves the
+# bag but runs no JSON Schema validator over it (busbar plugin-loader chains.rs `prepare_with_id`: "The D_SCHEMA
+# check is the plugin's own `open`/`check`"), so a setting the D_SCHEMA refuses is the plugin's REFUSED R_CONFIG.
+[[open]]
+name = "an instance setting is refused config by the plugin"
+settings = { path = "/x" }
+expect = "config"
+code = "R_CONFIG"
+text = "takes no settings; remove settings.path"
+
+# Fixture written by the conformance runner into a scratch directory with `{canary}` substituted.
+[[files]]
+name = "secret"
+contents = "{canary}"
+
+# Every refusal branch and bounded-reader allocation cap is also judged by unit tests in
+# secret-file/src/tests; the [[resolve]] case below exercises real-file resolution, relative-path
+# refusal, and freed-block canary wiping against the release cdylib.
+[[secret]]
+name = "an absent path is refused not found"
+settings = {}
+absent = [
+  { json = { path = "/busbar-conformance-no-such-secret-7f3a/none" } },
+]
+
+[[resolve]]
+name = "a regular file resolves byte for byte and leaves no unwiped canary"
+settings = {}
+observe = { wipe = true }
+[[resolve.steps]]
+reference = '{"path":"{file:secret}"}'
+expect = { value = "{canary}" }
+[[resolve.steps]]
+reference = '{"path":"relative/secret.txt"}'
+expect = { refused = "R_INVALID", text = "absolute path" }
+
+[[migrate]]
+name = "an empty bag is canonical and a fixed point"
+bag = {}
+expect = { settled = {} }
+
+[[migrate]]
+name = "a setting is refused as config"
+bag = { path = "/x" }
+expect = { refused = "R_CONFIG" }
