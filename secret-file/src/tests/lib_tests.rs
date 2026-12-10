@@ -435,6 +435,15 @@ fn instance_settings_are_none_and_a_setting_is_refused_naming_it() {
         instance_settings(b"{"),
         Err("settings: EOF while parsing an object at line 1 column 1".to_string())
     );
+    // codeaudit round 1: a setting key carrying control characters is named escaped, so the refusal stays one line.
+    assert_eq!(
+        instance_settings(b"{\"a\\nb\\u001b\":1}"),
+        Err(
+            "secret module 'file' takes no settings; remove settings.a\\nb\\u{1b} (each reference \
+             names its file in its own settings.path)"
+                .to_string()
+        )
+    );
 }
 
 /// Root opens anything, so a 0o000 path would not be denied. `libc::geteuid` is unsafe and this

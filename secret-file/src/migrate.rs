@@ -7,8 +7,9 @@
 //! The file source keeps no data: it reads the operator's files and writes nothing, so it has no marker to read
 //! and nothing newer than itself to refuse. Its instance settings never had an older shape: 1.5.x took none
 //! (`takes_no_settings`) and 1.6 takes none. So `open` converts nothing, answers no CONFIG through
-//! `Open::settled` (the bag was canonical), and `suites::migrate` runs over `{}` as a fixed point. A reference's
-//! own `settings.path` is judged by core against D_REF_SCHEMA, never here (§8.2).
+//! `Open::settled` (the bag was canonical), and the `[[migrate]]` conformance cases (`testing/conformance/cases.toml`)
+//! hold `{}` as a fixed point. A reference's own `settings.path` is judged by core against D_REF_SCHEMA, never
+//! here (§8.2).
 
 use busbar_plugin_sdk::fail::{refused, Fail};
 
