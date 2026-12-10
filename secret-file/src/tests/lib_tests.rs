@@ -889,3 +889,95 @@ fn linux_open_pins_target_before_reopening_for_read() {
     let _ = std::fs::remove_file(&link);
     let _ = std::fs::remove_file(&target);
 }
+
+#[test]
+fn linux_missing_procfs_reports_explicit_unavailable_prerequisite() {
+    for kind in [
+        std::io::ErrorKind::NotFound,
+        std::io::ErrorKind::NotADirectory,
+    ] {
+        let err = procfs_reopen_error("/run/secrets/db", &std::io::Error::from(kind));
+        assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
+        assert!(err.message.contains("/proc/self/fd"), "{}", err.message);
+        assert!(err.message.contains("procfs"), "{}", err.message);
+        assert_eq!(
+            err.message.matches("/run/secrets/db").count(),
+            1,
+            "{}",
+            err.message
+        );
+    }
+    let denied = procfs_reopen_error(
+        "/run/secrets/db",
+        &std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+    );
+    assert_eq!(denied.kind, SecretErrorKind::Denied, "{}", denied.message);
+
+    #[cfg(target_os = "linux")]
+    {
+        let target = temp_path("missing-procfs");
+        std::fs::write(&target, b"secret-bytes").unwrap();
+        let target_str = target.to_str().unwrap();
+        let missing_proc = temp_path("no-proc-fd");
+        let err = open_regular_with_proc_dir(target_str, missing_proc.to_str().unwrap(), || {})
+            .expect_err("reopening without /proc/self/fd must fail explicitly");
+        let _ = std::fs::remove_file(&target);
+        assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
+        assert!(err.message.contains("/proc/self/fd"), "{}", err.message);
+        assert!(err.message.contains("procfs"), "{}", err.message);
+        assert_eq!(
+            err.message.matches(target_str).count(),
+            1,
+            "{}",
+            err.message
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn non_linux_open_rejects_world_writable_directories_and_allows_private_directories() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp_path("non-linux-guard");
+    let private_dir = root.join("private");
+    let world_dir = root.join("world");
+    let sticky_dir = root.join("sticky");
+    let nested_under_world = world_dir.join("sub");
+    std::fs::create_dir_all(&private_dir).unwrap();
+    std::fs::create_dir_all(&world_dir).unwrap();
+    std::fs::create_dir_all(&sticky_dir).unwrap();
+    std::fs::create_dir_all(&nested_under_world).unwrap();
+
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&private_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&world_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::set_permissions(&sticky_dir, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    std::fs::set_permissions(&nested_under_world, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let private_file = private_dir.join("ok");
+    let world_file = world_dir.join("bad");
+    let sticky_file = sticky_dir.join("bad");
+    let nested_file = nested_under_world.join("bad");
+    let link_to_world = private_dir.join("link");
+    std::fs::write(&private_file, b"private-secret").unwrap();
+    std::fs::write(&world_file, b"world-secret").unwrap();
+    std::fs::write(&sticky_file, b"sticky-secret").unwrap();
+    std::fs::write(&nested_file, b"nested-secret").unwrap();
+    std::os::unix::fs::symlink(&world_file, &link_to_world).unwrap();
+
+    let (mut file, md) =
+        open_regular_non_linux(private_file.to_str().unwrap()).expect("private dir opens");
+    let bytes =
+        read_bounded(&mut file, md.len(), private_file.to_str().unwrap()).expect("reads bytes");
+    assert_eq!(bytes.as_slice(), b"private-secret");
+
+    for bad in [&world_file, &sticky_file, &nested_file, &link_to_world] {
+        let err = open_regular_non_linux(bad.to_str().unwrap())
+            .expect_err("world-writable directory or ancestor must be refused");
+        assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
+        assert!(err.message.contains("world-writable"), "{}", err.message);
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
