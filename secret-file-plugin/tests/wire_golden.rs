@@ -5,6 +5,10 @@
 //! image (describe, check, open, every resolve: a value, every refusal) was recorded from the image before its port
 //! to the typed interface, and the image must answer exactly it. A changed byte fails here with the transcript.
 
+// The transcript is the dropped-in image's: the linked row also states D_RESOLVES_OFFLINE (`secret-file` `Secret::OFFLINE`),
+// so the golden holds only with `--features dropped-in` (CI tests `--all-features`).
+#![cfg(feature = "dropped-in")]
+
 mod golden;
 
 /// The path embedded in the recorded refusal messages.
