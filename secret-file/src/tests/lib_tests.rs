@@ -867,3 +867,25 @@ fn a_shown_path_matches_the_per_character_escape() {
         assert_eq!(shown(path), per_char(path), "{path:?}");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_open_pins_target_before_reopening_for_read() {
+    let target = temp_path("pin-target");
+    let link = temp_path("pin-link");
+    std::fs::write(&target, b"pinned-secret").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let link_str = link.to_str().unwrap();
+    let (mut file, md) = open_regular_after_pin(link_str, || {
+        // Swap the path to point at a device node between the type check and read-open.
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
+    })
+    .expect("reopens the originally pinned regular file");
+    let bytes = read_bounded(&mut file, md.len(), link_str).expect("reads pinned bytes");
+    assert_eq!(bytes.as_slice(), b"pinned-secret");
+
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_file(&target);
+}
