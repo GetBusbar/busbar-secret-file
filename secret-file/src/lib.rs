@@ -101,11 +101,46 @@ fn not_regular(path: &str, md: &std::fs::Metadata) -> SecretModuleError {
     ))
 }
 
-/// Read `path` whole (like `std::fs::read`), once the OPENED handle is a regular
-/// file (its `fstat`, not whatever the path named before the open). A path that already names
-/// something else (a directory, a device node, a fifo) is refused before it is opened, so an
-/// unopenable one reads as what it is, not DENIED, and no device driver sees an open.
-fn read_file(path: &str) -> SecretResult<SecureVec> {
+/// Pin `path` with `O_PATH` (following symlinks without running a device open or blocking on a
+/// FIFO), check that the pinned descriptor is a regular file, then reopen that exact pinned object
+/// through `/proc/self/fd`. `after_pin` runs between pinning and reopening for race tests.
+#[cfg(target_os = "linux")]
+fn open_regular_after_pin(
+    path: &str,
+    after_pin: impl FnOnce(),
+) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let io = |e: std::io::Error| io_refusal(path, &e);
+    let mut pin_options = std::fs::OpenOptions::new();
+    pin_options.read(true).custom_flags(libc::O_PATH);
+    let pinned = pin_options.open(path).map_err(io)?;
+    let pinned_md = pinned.metadata().map_err(io)?;
+    if !pinned_md.is_file() {
+        return Err(not_regular(path, &pinned_md));
+    }
+    after_pin();
+    let fd_path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
+    let mut read_options = std::fs::OpenOptions::new();
+    read_options
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    let file = read_options.open(&fd_path).map_err(io)?;
+    let md = file.metadata().map_err(io)?;
+    if !md.is_file() {
+        return Err(not_regular(path, &md));
+    }
+    Ok((file, md))
+}
+
+#[cfg(target_os = "linux")]
+fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
+    open_regular_after_pin(path, || {})
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     if let Some(md) = std::fs::metadata(path).ok().filter(|md| !md.is_file()) {
         return Err(not_regular(path, &md));
@@ -117,11 +152,20 @@ fn read_file(path: &str) -> SecretResult<SecureVec> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
     }
-    let mut file = options.open(path).map_err(io)?;
+    let file = options.open(path).map_err(io)?;
     let md = file.metadata().map_err(io)?;
     if !md.is_file() {
         return Err(not_regular(path, &md));
     }
+    Ok((file, md))
+}
+
+/// Read `path` whole (like `std::fs::read`), once the OPENED handle is a regular
+/// file (its `fstat`, not whatever the path named before the open). A path that already names
+/// something else (a directory, a device node, a fifo) is refused before it is opened, so an
+/// unopenable one reads as what it is, not DENIED, and no device driver sees an open.
+fn read_file(path: &str) -> SecretResult<SecureVec> {
+    let (mut file, md) = open_regular(path)?;
     let len = md.len();
     if len > HARD_MAX_BYTES {
         return Err(over_bound(path));
