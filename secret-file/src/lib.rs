@@ -101,12 +101,36 @@ fn not_regular(path: &str, md: &std::fs::Metadata) -> SecretModuleError {
     ))
 }
 
+/// Map a failure reopening an already-pinned `O_PATH` descriptor through `/proc/self/fd`:
+/// `NotFound` / `NotADirectory` means procfs is unavailable in this environment (not that the
+/// secret file itself is missing), so report the missing `/proc/self/fd` prerequisite explicitly.
+#[cfg(any(test, target_os = "linux"))]
+fn procfs_reopen_error(path: &str, e: &std::io::Error) -> SecretModuleError {
+    if matches!(
+        e.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    ) {
+        SecretModuleError::new(
+            SecretErrorKind::Unavailable,
+            format!(
+                "secret file:{} cannot resolve: descriptor-pinned open requires procfs at \
+                 /proc/self/fd ({e})",
+                Shown(path)
+            ),
+        )
+    } else {
+        io_refusal(path, e)
+    }
+}
+
 /// Pin `path` with `O_PATH` (following symlinks without running a device open or blocking on a
 /// FIFO), check that the pinned descriptor is a regular file, then reopen that exact pinned object
-/// through `/proc/self/fd`. `after_pin` runs between pinning and reopening for race tests.
+/// through `proc_fd_dir` (`/proc/self/fd` in production). `after_pin` runs between pinning and
+/// reopening for race tests.
 #[cfg(target_os = "linux")]
-fn open_regular_after_pin(
+fn open_regular_with_proc_dir(
     path: &str,
+    proc_fd_dir: &str,
     after_pin: impl FnOnce(),
 ) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
     use std::os::fd::AsRawFd;
@@ -121,12 +145,14 @@ fn open_regular_after_pin(
         return Err(not_regular(path, &pinned_md));
     }
     after_pin();
-    let fd_path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
+    let fd_path = format!("{proc_fd_dir}/{}", pinned.as_raw_fd());
     let mut read_options = std::fs::OpenOptions::new();
     read_options
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-    let file = read_options.open(&fd_path).map_err(io)?;
+    let file = read_options
+        .open(&fd_path)
+        .map_err(|e| procfs_reopen_error(path, &e))?;
     let md = file.metadata().map_err(io)?;
     if !md.is_file() {
         return Err(not_regular(path, &md));
@@ -134,12 +160,89 @@ fn open_regular_after_pin(
     Ok((file, md))
 }
 
-#[cfg(target_os = "linux")]
-fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
-    open_regular_after_pin(path, || {})
+#[cfg(all(target_os = "linux", test))]
+fn open_regular_after_pin(
+    path: &str,
+    after_pin: impl FnOnce(),
+) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
+    open_regular_with_proc_dir(path, "/proc/self/fd", after_pin)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "linux")]
+fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
+    open_regular_with_proc_dir(path, "/proc/self/fd", || {})
+}
+
+/// On non-Linux Unix, the kernel provides no safe descriptor-pinned reopen without `unsafe`.
+/// Refuse any path whose immediate parent is world-writable or whose ancestor chain contains a
+/// non-sticky world-writable directory (including a symlink target's directory chain), so
+/// untrusted writers cannot swap the entry between metadata inspection and open.
+#[cfg(all(unix, any(test, not(target_os = "linux"))))]
+fn ensure_trusted_parent_dirs(path: &str) -> SecretResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn check_dir_chain(raw_path: &str, target: &std::path::Path) -> SecretResult<()> {
+        let abs = if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| io_refusal(raw_path, &e))?
+                .join(target)
+        };
+        let mut current = abs.parent();
+        let mut immediate = true;
+        while let Some(dir) = current {
+            let md = std::fs::metadata(dir).map_err(|e| io_refusal(raw_path, &e))?;
+            let mode = md.permissions().mode();
+            if (mode & 0o002) != 0 && (immediate || (mode & 0o1000) == 0) {
+                return Err(SecretModuleError::invalid(format!(
+                    "secret file:{} cannot resolve: refusing non-pinned open inside \
+                     world-writable directory (fail-closed)",
+                    Shown(raw_path)
+                )));
+            }
+            immediate = false;
+            current = dir.parent();
+        }
+        Ok(())
+    }
+
+    let raw = std::path::Path::new(path);
+    check_dir_chain(path, raw)?;
+    if std::fs::symlink_metadata(raw).is_ok_and(|md| md.file_type().is_symlink()) {
+        let canonical = std::fs::canonicalize(raw).map_err(|e| io_refusal(path, &e))?;
+        check_dir_chain(path, &canonical)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, any(test, not(target_os = "linux"))))]
+fn open_regular_non_linux(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let io = |e: std::io::Error| io_refusal(path, &e);
+    if let Some(md) = std::fs::metadata(path).ok().filter(|md| !md.is_file()) {
+        return Err(not_regular(path, &md));
+    }
+    ensure_trusted_parent_dirs(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    let file = options.open(path).map_err(io)?;
+    let md = file.metadata().map_err(io)?;
+    if !md.is_file() {
+        return Err(not_regular(path, &md));
+    }
+    Ok((file, md))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
+    open_regular_non_linux(path)
+}
+
+#[cfg(not(unix))]
 fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     if let Some(md) = std::fs::metadata(path).ok().filter(|md| !md.is_file()) {
@@ -147,11 +250,6 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
     let file = options.open(path).map_err(io)?;
     let md = file.metadata().map_err(io)?;
     if !md.is_file() {
