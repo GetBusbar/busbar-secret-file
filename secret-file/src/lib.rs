@@ -178,7 +178,7 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
 /// non-sticky world-writable directory (including a symlink target's directory chain), so
 /// untrusted writers cannot swap the entry between metadata inspection and open.
 #[cfg(all(unix, any(test, not(target_os = "linux"))))]
-fn ensure_trusted_parent_dirs(path: &str) -> SecretResult<()> {
+fn ensure_trusted_parent_dirs(path: &str) -> SecretResult<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
 
     fn check_dir_chain(raw_path: &str, target: &std::path::Path) -> SecretResult<()> {
@@ -209,11 +209,11 @@ fn ensure_trusted_parent_dirs(path: &str) -> SecretResult<()> {
 
     let raw = std::path::Path::new(path);
     check_dir_chain(path, raw)?;
-    if std::fs::symlink_metadata(raw).is_ok_and(|md| md.file_type().is_symlink()) {
-        let canonical = std::fs::canonicalize(raw).map_err(|e| io_refusal(path, &e))?;
+    let canonical = std::fs::canonicalize(raw).map_err(|e| io_refusal(path, &e))?;
+    if canonical != raw {
         check_dir_chain(path, &canonical)?;
     }
-    Ok(())
+    Ok(canonical)
 }
 
 #[cfg(all(unix, any(test, not(target_os = "linux"))))]
@@ -224,12 +224,12 @@ fn open_regular_non_linux(path: &str) -> SecretResult<(std::fs::File, std::fs::M
     if let Some(md) = std::fs::metadata(path).ok().filter(|md| !md.is_file()) {
         return Err(not_regular(path, &md));
     }
-    ensure_trusted_parent_dirs(path)?;
+    let canonical = ensure_trusted_parent_dirs(path)?;
     let mut options = std::fs::OpenOptions::new();
     options
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-    let file = options.open(path).map_err(io)?;
+    let file = options.open(&canonical).map_err(io)?;
     let md = file.metadata().map_err(io)?;
     if !md.is_file() {
         return Err(not_regular(path, &md));
