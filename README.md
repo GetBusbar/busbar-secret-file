@@ -1,79 +1,168 @@
-<!-- fleet:header:begin (rendered by `busbar-release plugin heal` from example-private/busbar-release template/ and busbar's plugins.yaml; edit it there) -->
 # busbar-secret-file
 
-First-party signed kind:secret plugin cdylib: the file secret source (`{ file: /path }`), packaged as a droppable busbar plugin. busbar links it in the default build; a build without it resolves `{ file: /path }` only when the signed tarball is dropped into plugins/.
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Busbar](https://img.shields.io/badge/busbar-1.6.0-0A66C2)](https://getbusbar.com)
+![Plugin kind](https://img.shields.io/badge/kind-secret-2ea043)
 
-| kind | alias | crate | busbar | license |
+The `file` secret source for [Busbar](https://getbusbar.com): a `kind: secret` plugin (name
+`busbar-secret-file`, alias `file`) that resolves a secret reference `{ file: /path }` to the exact
+bytes of the regular file at that path. It is linked into the default Busbar 1.6.0 distribution and
+also ships as a droppable signed plugin tarball for core-only builds.
+
+| kind | alias | crates | Busbar | license |
 |---|---|---|---|---|
-| `secret` | `file` | `busbar-secret-file-plugin` | 1.6.0 (pinned in `.busbar-ref`) | Apache-2.0 |
+| `secret` | `file` | `busbar-secret-file` (logic), `busbar-secret-file-plugin` (cdylib) | plugin 1.6.0; SDK `busbar-plugin-sdk` 1.6.0-rc.2 (pinned in `.busbar-ref`) | Apache-2.0 |
 
-<!-- fleet:header:end -->
+## Installation
 
-## What it is for
+**Default distribution.** The `busbar` 1.6.0 binary links this plugin in. `{ file: ... }` references
+work out of the box; no `plugins:` block and no `plugins.enabled: true` are needed.
 
-`busbar-secret-file` is a `kind: secret` busbar plugin. It resolves a secret reference `{ file: PATH }`
-to the bytes of the regular file at `PATH`, untouched.
+**Core-only / minimal builds.** A build without the linked plugin resolves `{ file: ... }` only once the
+signed `.tar.gz` is dropped into `plugins.dir`:
 
-It needs the disk, so the host resolves it at config time on its disk lane. It is linked in busbar's
-default build and also ships as a droppable cdylib for builds without it.
+```yaml
+plugins:
+  enabled: true
+  dir: plugins
+```
 
-## Config
+Busbar 1.6.0 verifies first-party tarballs automatically: the ECDSA P-256 plugin root keys compiled into
+the binary verify the signed keys document carried in the tarball, which names the plugin release signer,
+and a first-party tarball is admitted only with that signer's release seal. Confirm with
+`busbar --list-plugins` and `busbar --validate`. See `docs/plugins.md` and `docs/verify.md` in the
+Busbar 1.6.0 source.
 
-Configured under the `file` module name. A secret reference is `{ file: /run/secrets/x }`, the sugar for
-`{ module: file, settings: { path: ... } }`; it resolves to the bytes of the regular file named by `path`, untouched (a trailing newline is part of the secret).
+## Configuration
 
-A reference names `path` and nothing else: a missing or blank `path` fails INVALID, and so does
-any other setting, named in the refusal (escaped, so a key carrying newlines or control characters still makes one well-formed line). A missing file fails NOT_FOUND, an unreadable one DENIED, a transient I/O failure UNAVAILABLE; an empty file, a directory (on every platform, including one the process may not open) and a device node, fifo or socket (including one the process may not open; such a path is refused before it is opened) fail INVALID, and so does a file over `HARD_MAX_BYTES` (16 MiB less the 64 bytes kept for the reply's record framing; not configurable), refused naming the path. A refusal names the path with any control characters escaped, so it stays one well-formed line. The open follows symlinks (Kubernetes projects secrets as symlinks into a `..data/` directory). The bytes are read into wiped buffers. The crate declares the disk need (`needs = ["filesystem"]` under `[package.metadata.busbar]` in `secret-file/Cargo.toml`), and the host resolves it only at config time. No refusal carries the secret.
+A secret reference names one file. Both spellings below mean the same thing. The shorthand is the
+plugin's declared sugar for the explicit module form:
 
-The source takes no instance settings (`secrets.file.settings`): none or `{}` opens it, and any
-setting is refused naming it, at `validate`, `open` and `refresh` alike.
+```yaml
+# Shorthand. A provider's `api_key` is one field that takes a secret reference.
+providers:
+  openai:
+    api_key: { file: /run/secrets/openai-api-key }
+```
 
-The plugin declares the schema of one reference (D_REF_SCHEMA: `path` and nothing else, an absolute
-path with no NUL), and core checks every reference against it at `--validate`, boot and apply, without
-filesystem I/O. A well-formed reference to a missing file passes this check; `resolve` judges the file
-and its value.
+```yaml
+# Equivalent explicit form:
+providers:
+  openai:
+    api_key: { module: file, settings: { path: /run/secrets/openai-api-key } }
+```
 
-## Differences from 1.5.5
+### Reference settings
 
-busbar 1.5.5 resolved `file:` in core (`crates/busbar/src/config/secret.rs` `resolve_builtin`, a
-plain `std::fs::read`). Valid references naming an absolute path behave as they did there: a regular file resolves to its
-bytes whole and untouched, a whitespace-only file is returned as read (Busbar refuses it at admission, core D-blank-secrets), an empty file is refused, a missing file and a
-missing or blank `path` keep 1.5.5's texts. Only relative paths and invalid references are answered differently:
+| Key | Type | Required | Constraint |
+|---|---|---|---|
+| `path` | string | yes | Absolute path (`^/`), no NUL byte, not blank. No other key is accepted. |
 
-- **A relative path is refused.** 1.5.5 read a relative `path` against the process's working
-  directory; the declared reference schema admits only an absolute path, so core refuses a relative
-  one before anything resolves (a stated tightening, see `ASSERTION-MIGRATION.md`).
-- **A setting other than `path` is refused, naming it.** 1.5.5 read `settings.path` and ignored
-  every other key, so a typo (`{ module: file, settings: { pth: ... } }`) or a key meant for
-  another source passed silently. It is refused before the missing-path check.
-- **A directory is refused as a directory.** 1.5.5 answered the OS error (`Is a directory`, or
-  `Permission denied` for one the process may not open); the refusal now says the path names a
-  directory, not a file, on every platform.
-- **A device node or fifo is refused without being opened.** 1.5.5 opened and read it: a fifo
-  blocked the config thread until a writer appeared, `/dev/zero` read without bound, `/dev/null`
-  answered EMPTY, and opening a device ran its driver's open (and close) side effects. The path's
-  type is now judged before the open, so none of that happens, and one the process may not open
-  is refused for what it is rather than as `Permission denied`.
-- **A file over `HARD_MAX_BYTES` (16 MiB less 64 bytes) is refused, naming the path.** 1.5.5 read any length into memory; the
-  secret kind's answer bound (`HARD_MAX_BYTES`) caps it, and the read stops there.
+### Instance settings
+
+None. The source needs no top-level `secrets:` entry. If one is present, `secrets.file.settings` must be
+absent or `{}`. Any setting is refused with `R_CONFIG`, naming the key, by the plugin's `open` and
+`check` (for example: `secret module 'file' takes no settings; remove settings.path`).
+
+## Behavior
+
+- **Untouched bytes.** The value is the file's content exactly as read: no trimming, and a trailing
+  newline is part of the secret. A whitespace-only file is returned as read.
+- **Symlinks are followed.** This matters for Kubernetes, which projects secrets as symlinks into a
+  `..data/` directory.
+- **Schema check without I/O.** The plugin declares the schema for one reference (`D_REF_SCHEMA`:
+  `path` only, absolute, no NUL). Core checks every reference against it at `--validate`, boot and apply,
+  without touching the filesystem. A well-formed reference to a missing file passes this check, and
+  `resolve` judges the file itself.
+- **Offline resolution (linked build only).** The linked build declares that it resolves offline
+  (`D_RESOLVES_OFFLINE`), so core may resolve its references at `--validate`. The dropped-in image
+  (`--features dropped-in`) leaves this out, because core refuses that declaration from any image not
+  compiled into its binary.
+- **Declared disk need.** `secret-file/Cargo.toml` declares `needs = ["filesystem"]` under
+  `[package.metadata.busbar]`. A test asserts this.
+- **Bounds.** A file is limited to `HARD_MAX_BYTES` = 16 MiB less 64 bytes (16,777,152 bytes),
+  which leaves room for the reply's record framing. The limit is not configurable. The plugin advertises
+  a 16 MiB reply cap and declares a 10 s ceiling for one `resolve`. That value is advisory: the host
+  clamps declared ceilings to its own range and enforces a separate watchdog limit.
+- **No custody.** The plugin keeps no cache and redacts nothing. It retries nothing except a read
+  interrupted by a signal (`EINTR`), which it repeats in place. Caching, TTL, audit
+  and zeroizing the cached copy are core's job.
+
+### Errors
+
+Every refusal about a file names its path with control characters escaped, so it stays one
+well-formed line. Refusals of the settings themselves (malformed or non-object settings, a missing
+`path`, an unexpected key) name no path. No refusal ever includes the file's content.
+
+| Condition | Result |
+|---|---|
+| `path` missing, blank or not a string | `INVALID` (`requires settings.path naming the file`) |
+| Any key other than `path` (checked before the missing-path check) | `INVALID`, naming the key (escaped) |
+| Settings are not a JSON object | `INVALID` |
+| File missing | `NOT_FOUND` |
+| Permission denied | `DENIED` |
+| Transient I/O (`EMFILE`, `ENFILE`, `EIO`, timeouts, network-filesystem errors, out of memory) | `UNAVAILABLE` |
+| Empty file | `INVALID` (`resolved to an EMPTY file`) |
+| Directory, device node, fifo or socket (including one the process may not open) | `INVALID`, naming the file type |
+| File larger than `HARD_MAX_BYTES`, at open or during the read | `INVALID`, naming the path and the bound |
+| Linux: reopening the pinned descriptor through `/proc/self/fd` fails with `NotFound` or `NotADirectory` | `UNAVAILABLE`, naming the missing procfs prerequisite (other reopen errors map as above, e.g. permission denied → `DENIED`) |
+| Non-Linux Unix: the immediate parent of the path or of its canonical target is world-writable, or either ancestor chain has a non-sticky world-writable directory | `INVALID` (`refusing non-pinned open inside world-writable directory`) |
+
+## Security
+
+- **Fail-closed.** Through Busbar's config path, a malformed reference (relative, blank, containing a
+  NUL byte, or carrying an extra key) is refused by core's binder against `D_REF_SCHEMA` before
+  `resolve` runs; the plugin's direct `resolve` entry point does not itself require an absolute path.
+  Every unexpected file type, size overrun or I/O failure (other than an interrupted read, which is
+  repeated) is refused. Nothing falls back to a default or a
+  partial value.
+- **No device or fifo side effects.** On Linux the path is pinned with `O_PATH`, which follows symlinks
+  without running a device driver's open or blocking on a fifo. The pinned descriptor is checked to be a
+  regular file. That exact object is then reopened for reading through `/proc/self/fd` with
+  `O_NONBLOCK | O_NOCTTY`, which closes the gap between checking the path and opening it.
+- **Non-Linux Unix.** No safe descriptor-pinned reopen is available there, so the plugin checks the
+  file type before the open. It then checks both the given path and its canonicalized symlink target,
+  refusing either one whose immediate parent directory is world-writable (sticky or not) or whose
+  ancestor chain contains a non-sticky world-writable directory. It opens the canonicalized path with `O_NONBLOCK | O_NOCTTY` and re-checks
+  that the opened handle is a regular file.
+- **Wiped buffers.** Bytes are read straight into one zeroizing buffer, sized from the opened handle's
+  length and lent at most 64 KiB per read. If a reader outruns its stated length, the bytes move into a
+  larger buffer and the old one is wiped whole, so no freed buffer is left holding secret bytes.
+- **No `unsafe`.** Both crates use `#![forbid(unsafe_code)]`. The only exported symbol,
+  `busbar_plugin`, is emitted by the SDK's `export!` macro behind the `dropped-in` feature.
+
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## Build
 
 ```bash
-cargo build --release -p busbar-secret-file-plugin --features dropped-in
+cargo build --release --locked -p busbar-secret-file-plugin --lib --features dropped-in
 ```
 
-`dropped-in` puts the `busbar_plugin` symbol (`export!`) in the cdylib; a build that links the logic
-crate as a row carries no export symbol. Only the linked row states D_RESOLVES_OFFLINE (core resolves
-its references at `--validate`); `dropped-in` also reaches the logic crate and leaves it out, since core
-refuses a dropped-in image that states it.
+`dropped-in` puts the `busbar_plugin` symbol into the cdylib. A Busbar build that links the logic crate
+registers its `PLUGIN` header directly and carries no export symbol.
 
 ## Tests
 
 ```bash
-cargo test --workspace --locked
+cargo test --workspace --locked --all-features
 ```
+
+`--all-features` turns on `dropped-in`, which the wire golden test requires; without it that test is
+compiled out. No live backend is needed. The tests cover:
+
+- **Unit tests** (`secret-file/src/tests/`): every fail-closed read branch and refusal text, the
+  reference and instance schemas, and the bounded reader's allocation shape.
+- **Wire golden** (`secret-file-plugin/tests/wire_golden.rs`, only with `--features dropped-in`): pins
+  the dropped-in image's wire output byte for byte.
+- **Conformance cases** (`testing/conformance/cases.toml`): describe items (sugar, reference schema, no
+  offline claim in the dropped-in image), `open`, resolve and migrate cases. `cargo test` does not run
+  them; CI runs them separately against the release cdylib (`BUSBAR_PLUGIN_CDYLIB`).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
