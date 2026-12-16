@@ -240,7 +240,10 @@ fn a_reference_other_than_one_path_is_refused_invalid() {
         (serde_json::json!({}), missing.to_owned()),
         (serde_json::json!({"path":"  "}), missing.to_owned()),
         (serde_json::json!({"path":"\t\n"}), missing.to_owned()),
-        (serde_json::json!({"path":"/run/secrets/x","key":"X"}), extra("key")),
+        (
+            serde_json::json!({"path":"/run/secrets/x","key":"X"}),
+            extra("key"),
+        ),
         (serde_json::json!({"paht":"/x"}), extra("paht")),
         (serde_json::json!({"path":"  ","key":"X"}), extra("key")),
         (serde_json::json!({"a\n\nb":1}), extra("a\\n\\nb")),
