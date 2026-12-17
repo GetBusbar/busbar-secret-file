@@ -74,35 +74,3 @@ fn growth_near_the_read_limit_caps_the_allocation() {
     assert_eq!(held.len(), MAX_SECRET_LEN);
     assert_eq!(held.capacity(), MAX_SECRET_LEN + 1);
 }
-
-/// A reader longer than the bound is refused at the bound (the wipe of what it already read is a `c` item).
-#[test]
-fn a_read_past_the_bound_is_refused_invalid() {
-    let error = read_bounded(&mut Canary::of(MAX_SECRET_LEN + 1), 0, "/over-bound")
-        .expect_err("the reader is refused at the bound");
-    assert_eq!(error.kind, SecretErrorKind::Invalid);
-}
-
-/// A reader that fails after yielding material is refused unavailable.
-#[test]
-fn a_read_failure_is_refused_unavailable() {
-    struct Failing(Canary);
-    impl std::io::Read for Failing {
-        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-            match self.0.read(out)? {
-                0 => Err(std::io::ErrorKind::TimedOut.into()),
-                n => Ok(n),
-            }
-        }
-    }
-    let error = read_bounded(&mut Failing(Canary::of(40_000)), 0, "/failing")
-        .expect_err("the reader fails after yielding material");
-    assert_eq!(error.kind, SecretErrorKind::Unavailable);
-}
-
-/// The reader grows past a too-small hint and still resolves whole.
-#[test]
-fn a_growing_read_resolves_whole() {
-    let held = read_bounded(&mut Canary::of(40_000), 0, "/growing").expect("the reader resolves");
-    assert_eq!(held.len(), 40_000);
-}

@@ -222,21 +222,38 @@ fn a_symlink_to_a_regular_file_still_resolves() {
     let _ = std::fs::remove_file(&target);
 }
 
+/// A reference names its file and nothing else: a missing or blank `path` is refused with the
+/// missing-path text, and any other setting (a typo, a key meant for another source, a key carrying
+/// newlines, named escaped) is refused naming it, ahead of a missing or blank path. Every refusal
+/// is INVALID.
 #[test]
-fn a_missing_or_blank_path_is_invalid() {
-    let blank = |v: &str| {
-        let mut m = serde_json::Map::new();
-        m.insert("path".into(), v.into());
-        m
-    };
-    for s in [serde_json::Map::new(), blank("  "), blank("\t\n")] {
-        let e = resolve(s).expect_err("refused");
-        assert_eq!(e.kind, SecretErrorKind::Invalid);
-        assert_eq!(
-            e.message,
-            "secret module 'file' requires settings.path naming the file \
-             (e.g. `{ file: /run/secrets/x }` or `{ module: file, settings: { path: /run/secrets/x } }`)"
-        );
+fn a_reference_other_than_one_path_is_refused_invalid() {
+    fn extra(key: &str) -> String {
+        format!(
+            "secret module 'file' does not take settings.{key}; a reference names only \
+             settings.path (fail-closed)"
+        )
+    }
+    let missing = "secret module 'file' requires settings.path naming the file \
+                   (e.g. `{ file: /run/secrets/x }` or `{ module: file, settings: { path: /run/secrets/x } }`)";
+    for (settings, expected) in [
+        (serde_json::json!({}), missing.to_owned()),
+        (serde_json::json!({"path":"  "}), missing.to_owned()),
+        (serde_json::json!({"path":"\t\n"}), missing.to_owned()),
+        (
+            serde_json::json!({"path":"/run/secrets/x","key":"X"}),
+            extra("key"),
+        ),
+        (serde_json::json!({"paht":"/x"}), extra("paht")),
+        (serde_json::json!({"path":"  ","key":"X"}), extra("key")),
+        (serde_json::json!({"a\n\nb":1}), extra("a\\n\\nb")),
+    ] {
+        let serde_json::Value::Object(settings) = settings else {
+            unreachable!("fixture settings are an object");
+        };
+        let e = resolve(settings).expect_err("refused");
+        assert_eq!(e.kind, SecretErrorKind::Invalid, "{expected}");
+        assert_eq!(e.message, expected);
     }
 }
 
@@ -378,35 +395,6 @@ fn a_non_regular_file_refusal_names_the_path_once() {
         "{}",
         e.message
     );
-}
-
-/// A reference names its file and nothing else: any other setting (a typo, a key meant for another
-/// source) is refused INVALID, naming it.
-#[test]
-fn a_reference_naming_another_setting_is_invalid_naming_it() {
-    let p = temp_path("extra");
-    std::fs::write(&p, b"v").unwrap();
-    let mut s = path(&p);
-    s.insert("key".into(), "X".into());
-    let e = resolve(s).expect_err("refused");
-    let _ = std::fs::remove_file(&p);
-    assert_eq!(e.kind, SecretErrorKind::Invalid);
-    assert_eq!(
-        e.message,
-        "secret module 'file' does not take settings.key; a reference names only settings.path \
-         (fail-closed)"
-    );
-}
-
-/// A misspelled key with no `path` at all is named in the refusal, not hidden behind the generic
-/// missing-path text.
-#[test]
-fn a_misspelled_path_key_is_named_in_the_refusal() {
-    let mut s = serde_json::Map::new();
-    s.insert("paht".into(), "/x".into());
-    let e = resolve(s).expect_err("refused");
-    assert_eq!(e.kind, SecretErrorKind::Invalid);
-    assert!(e.message.contains("settings.paht"), "{}", e.message);
 }
 
 /// The source takes no instance settings: none or an empty object opens it, and a setting is
@@ -617,23 +605,6 @@ fn a_reader_longer_than_its_hint_grows_and_resolves_whole() {
     assert_eq!(got.as_slice(), data);
 }
 
-#[test]
-fn an_extra_setting_precedes_missing_or_blank_path_but_plain_missing_keeps_its_words() {
-    for (value, extra) in [
-        (serde_json::json!({"paht":"/x"}), "paht"),
-        (serde_json::json!({"path":"  ","key":"X"}), "key"),
-    ] {
-        let serde_json::Value::Object(settings) = value else {
-            unreachable!("fixture settings are an object");
-        };
-        let error = resolve(settings).expect_err("refused");
-        assert_eq!(error.kind, SecretErrorKind::Invalid);
-        assert_eq!(error.message, format!("secret module 'file' does not take settings.{extra}; a reference names only settings.path (fail-closed)"));
-    }
-    let error = resolve(serde_json::Map::new()).expect_err("plain missing path refuses");
-    assert_eq!(error.message, "secret module 'file' requires settings.path naming the file (e.g. `{ file: /run/secrets/x }` or `{ module: file, settings: { path: /run/secrets/x } }`)");
-}
-
 /// RED (codeaudit secret-file LOW): a fifo (or device node) the process may not open is refused as
 /// not a regular file (INVALID), as an openable one is, not DENIED "Permission denied"; the path's
 /// type is judged before the open, so the open (and any device driver's open) never happens.
@@ -661,23 +632,6 @@ fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
              (fail-closed)",
             fifo.display()
         )
-    );
-}
-
-/// RED (codeaudit secret-file LOW): a setting key carrying newlines is named escaped, so `check`'s
-/// FAILED reason keeps the validate refusal rule (no empty line) and the host shows it rather
-/// than "refused the reference without saying why". RED before the fix: the key's blank line
-/// broke the rule.
-#[test]
-fn a_setting_key_with_newlines_is_named_escaped_in_a_well_formed_refusal() {
-    let mut s = serde_json::Map::new();
-    s.insert("a\n\nb".into(), 1.into());
-    let e = reference_path(s).expect_err("refused");
-    assert_eq!(e.kind, SecretErrorKind::Invalid);
-    assert_eq!(
-        e.message,
-        "secret module 'file' does not take settings.a\\n\\nb; a reference names only \
-         settings.path (fail-closed)"
     );
 }
 
