@@ -259,9 +259,13 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
 }
 
 /// Read `path` whole (like `std::fs::read`), once the OPENED handle is a regular
-/// file (its `fstat`, not whatever the path named before the open). A path that already names
-/// something else (a directory, a device node, a fifo) is refused before it is opened, so an
-/// unopenable one reads as what it is, not DENIED, and no device driver sees an open.
+/// file (its `fstat`, not whatever the path named before the open). On Linux, `open_regular`
+/// pins the target with `O_PATH` and reopens via `/proc/self/fd`, closing the TOCTOU window so
+/// no device driver sees an open and an unopenable non-regular path reads as what it is rather
+/// than DENIED. On non-Linux Unix and non-Unix, no descriptor-pinned reopen is available, so
+/// `open_regular` performs a metadata precheck (plus parent-directory trust checks on non-Linux
+/// Unix) and re-checks the opened handle via `fstat` before reading; a concurrent pathname
+/// replacement between precheck and open can still open the replacement before rejection.
 fn read_file(path: &str) -> SecretResult<SecureVec> {
     let (mut file, md) = open_regular(path)?;
     let len = md.len();
