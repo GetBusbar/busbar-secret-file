@@ -61,7 +61,7 @@ impl std::fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut plain = 0;
         for (at, c) in self.0.char_indices() {
-            if c.is_control() {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
                 f.write_str(&self.0[plain..at])?;
                 std::fmt::Display::fmt(&c.escape_debug(), f)?;
                 plain = at + c.len_utf8();
@@ -174,9 +174,12 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
 }
 
 /// On non-Linux Unix, the kernel provides no safe descriptor-pinned reopen without `unsafe`.
-/// Refuse any path whose immediate parent is world-writable or whose ancestor chain contains a
-/// non-sticky world-writable directory (including a symlink target's directory chain), so
-/// untrusted writers cannot swap the entry between metadata inspection and open.
+/// Refuse any path whose immediate parent is group- or world-writable or whose ancestor chain
+/// contains a non-sticky group- or world-writable directory (including a symlink target's
+/// directory chain), and open the canonicalized final path with `O_NOFOLLOW` so a last-component
+/// symlink swap is refused. (Because this crate enforces `#![forbid(unsafe_code)]`, callers with
+/// distinct same-host UIDs on non-Linux systems still rely on directory permissions rather than
+/// `geteuid()` checks.)
 #[cfg(all(unix, any(test, not(target_os = "linux"))))]
 fn ensure_trusted_parent_dirs(path: &str) -> SecretResult<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
@@ -194,10 +197,10 @@ fn ensure_trusted_parent_dirs(path: &str) -> SecretResult<std::path::PathBuf> {
         while let Some(dir) = current {
             let md = std::fs::metadata(dir).map_err(|e| io_refusal(raw_path, &e))?;
             let mode = md.permissions().mode();
-            if (mode & 0o002) != 0 && (immediate || (mode & 0o1000) == 0) {
+            if (mode & 0o022) != 0 && (immediate || (mode & 0o1000) == 0) {
                 return Err(SecretModuleError::invalid(format!(
                     "secret file:{} cannot resolve: refusing non-pinned open inside \
-                     world-writable directory (fail-closed)",
+                     group- or world-writable directory (fail-closed)",
                     Shown(raw_path)
                 )));
             }
@@ -228,7 +231,7 @@ fn open_regular_non_linux(path: &str) -> SecretResult<(std::fs::File, std::fs::M
     let mut options = std::fs::OpenOptions::new();
     options
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW);
     let file = options.open(&canonical).map_err(io)?;
     let md = file.metadata().map_err(io)?;
     if !md.is_file() {
