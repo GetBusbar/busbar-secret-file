@@ -224,8 +224,9 @@ fn open_regular_non_linux(path: &str) -> SecretResult<(std::fs::File, std::fs::M
     use std::os::unix::fs::OpenOptionsExt;
 
     let io = |e: std::io::Error| io_refusal(path, &e);
-    if let Some(md) = std::fs::metadata(path).ok().filter(|md| !md.is_file()) {
-        return Err(not_regular(path, &md));
+    let pre_md = std::fs::metadata(path).map_err(io)?;
+    if !pre_md.is_file() {
+        return Err(not_regular(path, &pre_md));
     }
     let canonical = ensure_trusted_parent_dirs(path)?;
     let mut options = std::fs::OpenOptions::new();
@@ -248,8 +249,9 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
 #[cfg(not(unix))]
 fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
     let io = |e: std::io::Error| io_refusal(path, &e);
-    if let Some(md) = std::fs::metadata(path).ok().filter(|md| !md.is_file()) {
-        return Err(not_regular(path, &md));
+    let pre_md = std::fs::metadata(path).map_err(io)?;
+    if !pre_md.is_file() {
+        return Err(not_regular(path, &pre_md));
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -271,11 +273,32 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
 /// replacement between precheck and open can still open the replacement before rejection.
 fn read_file(path: &str) -> SecretResult<SecureVec> {
     let (mut file, md) = open_regular(path)?;
-    let len = md.len();
-    if len > HARD_MAX_BYTES {
+    read_regular_file(&mut file, md.len(), path, || {})
+}
+
+fn read_regular_file(
+    file: &mut std::fs::File,
+    initial_len: u64,
+    path: &str,
+    after_first_read: impl FnMut(),
+) -> SecretResult<SecureVec> {
+    if initial_len > HARD_MAX_BYTES {
         return Err(over_bound(path));
     }
-    read_bounded(&mut file, len, path)
+    let buf = read_bounded_with(file, initial_len, path, after_first_read)?;
+    if (buf.len() as u64) < initial_len {
+        let current_len = file.metadata().map_err(|e| io_refusal(path, &e))?.len();
+        if current_len < initial_len {
+            return Err(SecretModuleError::new(
+                SecretErrorKind::Unavailable,
+                format!(
+                    "secret file:{} truncated during read (expected {initial_len} bytes, file is now {current_len} bytes)",
+                    Shown(path)
+                ),
+            ));
+        }
+    }
+    Ok(buf)
 }
 
 /// The least a buffer grows by once a reader outruns the length it stated.
@@ -292,7 +315,17 @@ const READ_MAX: usize = 1 << 16;
 /// is read into exactly one zeroizing allocation and copied nowhere. A reader that outruns it moves
 /// its live bytes into a fresh, larger block and wipes the old one whole, so no generation of the
 /// buffer is freed holding file bytes.
+#[cfg(test)]
 fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResult<SecureVec> {
+    read_bounded_with(r, hint, path, || {})
+}
+
+fn read_bounded_with(
+    r: &mut impl std::io::Read,
+    hint: u64,
+    path: &str,
+    mut after_first_read: impl FnMut(),
+) -> SecretResult<SecureVec> {
     let io = |e: std::io::Error| io_refusal(path, &e);
     let overflow = |_| io(std::io::ErrorKind::OutOfMemory.into());
     let limit = MAX_SECRET_LEN + 1;
@@ -303,8 +336,28 @@ fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResu
         .saturating_add(1)
         .min(limit);
     let mut buf = SecureVec::with_capacity(first).map_err(overflow)?;
+    let mut notified = false;
     loop {
         let len = buf.len();
+        if len == MAX_SECRET_LEN {
+            // Probe for trailing bytes using a one-byte wiping buffer rather than allocating and
+            // copying another 16 MiB block solely for the overflow check.
+            let mut probe = SecureVec::with_capacity(1).map_err(overflow)?;
+            let n = loop {
+                match probe
+                    .read_into(1, Tail::Wipe, |lent| r.read(lent))
+                    .map_err(overflow)?
+                {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(io(e)),
+                    Ok(n) => break n,
+                }
+            };
+            if n > 0 {
+                return Err(over_bound(path));
+            }
+            break;
+        }
         let room = match buf.capacity() - len {
             0 if len > limit / 2 => {
                 // SecureVec normally doubles its capacity. Cap the final growth at the read limit.
@@ -326,6 +379,10 @@ fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResu
             Err(e) => return Err(io(e)),
             Ok(n) => n,
         };
+        if !notified {
+            notified = true;
+            after_first_read();
+        }
         if n == 0 {
             break;
         }
@@ -358,6 +415,7 @@ fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
         | K::NetworkDown
         | K::NetworkUnreachable
         | K::HostUnreachable
+        | K::ConnectionRefused
         | K::ConnectionReset
         | K::ConnectionAborted
         | K::NotConnected

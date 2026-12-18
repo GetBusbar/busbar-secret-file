@@ -41,7 +41,8 @@ this does not make the two complete dependency graphs or every resolved version 
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --release --locked -p busbar-secret-file-plugin --lib --features dropped-in
-BUSBAR_PLUGIN_CDYLIB="$PWD/target/release/libbusbar_secret_file_plugin.so" cargo test --release --workspace --locked
+cargo test --release --workspace --locked --all-features
+# Conformance against the release cdylib runs separately in the conformance runner with BUSBAR_PLUGIN_CDYLIB="$PWD/target/release/libbusbar_secret_file_plugin.so".
 ```
 
 The README's Tests section names any live backend the full suite needs. Add or update
