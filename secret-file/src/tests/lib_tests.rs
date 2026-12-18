@@ -15,21 +15,37 @@ fn instance_settings(bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-/// A process-unique temp path inside a private 0700 fixture directory, so parallel tests never
-/// share paths and non-Linux directory permission checks do not fail on a 01777 system temp dir.
-fn temp_path(tag: &str) -> std::path::PathBuf {
-    static CTR: AtomicU64 = AtomicU64::new(0);
-    let root = std::env::temp_dir().join(format!("busbar-secret-file-root-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+/// An owned process-unique private 0700 temporary directory that removes itself and all
+/// contents on drop, so parallel tests stay isolated and non-Linux directory permission checks
+/// do not see a 01777 system temp directory or leak leftover directories.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static CTR: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-secret-file-t-{tag}-{}-{}",
+            std::process::id(),
+            CTR.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        Self(dir)
     }
-    root.join(format!(
-        "busbar-secret-file-t-{tag}-{}",
-        CTR.fetch_add(1, Ordering::SeqCst)
-    ))
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn path(p: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
@@ -50,7 +66,8 @@ fn shown(path: &str) -> String {
 
 #[test]
 fn a_file_resolves_byte_for_byte_untrimmed() {
-    let p = temp_path("ok");
+    let dir = TempDir::new("ok");
+    let p = dir.path("secret");
     std::fs::write(&p, b"file-secret\n").unwrap();
     assert_eq!(
         resolve(path(&p)).expect("resolves").as_slice(),
@@ -61,14 +78,14 @@ fn a_file_resolves_byte_for_byte_untrimmed() {
         resolve(path(&p)).expect("resolves").as_slice() == [0u8, 0xff, 0x10],
         "binary keeps resolving"
     );
-    let _ = std::fs::remove_file(&p);
 }
 
 /// AS 1.5.5 (`crates/busbar/src/config/secret.rs` `resolve_builtin`): an EMPTY file is refused, and
 /// a whitespace-only one RESOLVES, its bytes untouched.
 #[test]
 fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
-    let p = temp_path("empty");
+    let dir = TempDir::new("empty");
+    let p = dir.path("secret");
     std::fs::write(&p, b"").unwrap();
     let e = resolve(path(&p)).expect_err("refused");
     let d = p.display();
@@ -91,7 +108,8 @@ fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
 
 #[test]
 fn a_missing_file_is_not_found_naming_the_path() {
-    let p = temp_path("missing");
+    let dir = TempDir::new("missing");
+    let p = dir.path("secret");
     let e = resolve(path(&p)).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::NotFound);
     assert!(
@@ -104,13 +122,13 @@ fn a_missing_file_is_not_found_naming_the_path() {
 
 #[test]
 fn a_large_file_resolves_whole_as_1_5_5_read_it() {
-    let p = temp_path("large");
+    let dir = TempDir::new("large");
+    let p = dir.path("secret");
     let large: Vec<u8> = (0..3 * 1024 * 1024 + 7)
         .map(|i| b'a' + (i % 26) as u8)
         .collect();
     std::fs::write(&p, &large).unwrap();
     assert_eq!(resolve(path(&p)).expect("resolves").as_slice(), large);
-    let _ = std::fs::remove_file(&p);
 }
 
 #[cfg(unix)]
@@ -136,12 +154,12 @@ fn over_bound_text(p: &str) -> String {
 
 #[test]
 fn a_file_above_the_answer_bound_is_refused_naming_the_path() {
-    let p = temp_path("over");
+    let dir = TempDir::new("over");
+    let p = dir.path("secret");
     let f = std::fs::File::create(&p).unwrap();
     f.set_len(HARD_MAX_BYTES + 1).unwrap();
     drop(f);
     let e = resolve(path(&p)).expect_err("refused");
-    std::fs::remove_file(&p).ok();
     assert_eq!(e.message, over_bound_text(&p.display().to_string()));
     assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
@@ -149,12 +167,12 @@ fn a_file_above_the_answer_bound_is_refused_naming_the_path() {
 /// NEGATIVE CONTROL for the bound: a file of exactly `HARD_MAX_BYTES` resolves whole.
 #[test]
 fn a_file_at_the_answer_bound_resolves_whole() {
-    let p = temp_path("at-bound");
+    let dir = TempDir::new("at-bound");
+    let p = dir.path("secret");
     let f = std::fs::File::create(&p).unwrap();
     f.set_len(HARD_MAX_BYTES).unwrap();
     drop(f);
     let got = resolve(path(&p));
-    std::fs::remove_file(&p).ok();
     let got = got.expect("a file at the bound resolves");
     assert_eq!(got.len() as u64, HARD_MAX_BYTES);
     assert!(got.iter().all(|&byte| byte == 0), "the file's bytes, whole");
@@ -174,8 +192,8 @@ fn a_value_at_the_answer_bound_fits_the_advertised_reply_cap() {
 #[cfg(unix)]
 #[test]
 fn a_fifo_is_refused_at_once_never_waited_on() {
-    let fifo = temp_path("fifo");
-    let _ = std::fs::remove_file(&fifo);
+    let dir = TempDir::new("fifo");
+    let fifo = dir.path("fifo");
     let made = std::process::Command::new("mkfifo")
         .arg(&fifo)
         .status()
@@ -187,7 +205,6 @@ fn a_fifo_is_refused_at_once_never_waited_on() {
         let _ = tx.send(read_file(at.to_str().unwrap()).map(|_| ()));
     });
     let answered = rx.recv_timeout(std::time::Duration::from_secs(5));
-    let _ = std::fs::remove_file(&fifo);
     let e = answered
         .expect("the open answered without waiting for a writer")
         .expect_err("a fifo is refused");
@@ -202,7 +219,8 @@ fn a_fifo_is_refused_at_once_never_waited_on() {
 
 #[test]
 fn a_directory_is_refused_as_not_a_regular_file() {
-    let d = temp_path("dir");
+    let dir = TempDir::new("dir");
+    let d = dir.path("sub");
     std::fs::create_dir_all(&d).unwrap();
     let e = resolve(path(&d)).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid);
@@ -212,21 +230,19 @@ fn a_directory_is_refused_as_not_a_regular_file() {
         "{}",
         e.message
     );
-    let _ = std::fs::remove_dir(&d);
 }
 
 #[cfg(unix)]
 #[test]
 fn a_symlink_to_a_regular_file_still_resolves() {
-    let (target, link) = (temp_path("target"), temp_path("link"));
+    let dir = TempDir::new("symlink");
+    let (target, link) = (dir.path("target"), dir.path("link"));
     std::fs::write(&target, b"via-link").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
     assert_eq!(
         resolve(path(&link)).expect("resolves").as_slice(),
         b"via-link"
     );
-    let _ = std::fs::remove_file(&link);
-    let _ = std::fs::remove_file(&target);
 }
 
 /// A reference names its file and nothing else: a missing or blank `path` is refused with the
@@ -337,12 +353,12 @@ fn an_io_error_is_classified_config_or_transient_by_its_kind() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_length_no_allocation_can_hold_is_refused_not_an_abort() {
-    let at = temp_path("huge");
+    let dir = TempDir::new("huge");
+    let at = dir.path("sparse");
     let file = std::fs::File::create(&at).unwrap();
     file.set_len(1 << 43).expect("a sparse file of that length");
     drop(file);
     let e = resolve(path(&at)).expect_err("refused");
-    std::fs::remove_file(&at).ok();
     assert_eq!(e.message, over_bound_text(&at.display().to_string()));
 }
 
@@ -392,10 +408,10 @@ fn a_file_longer_than_its_stated_length_resolves_whole() {
 /// review 2026-10-25).
 #[test]
 fn a_non_regular_file_refusal_names_the_path_once() {
-    let d = temp_path("dir-once");
+    let dir = TempDir::new("dir-once");
+    let d = dir.path("sub");
     std::fs::create_dir_all(&d).unwrap();
     let e = resolve(path(&d)).expect_err("refused");
-    let _ = std::fs::remove_dir(&d);
     assert_eq!(e.kind, SecretErrorKind::Invalid);
     assert_eq!(
         e.message.matches(d.to_str().unwrap()).count(),
@@ -446,28 +462,22 @@ fn instance_settings_are_none_and_a_setting_is_refused_naming_it() {
 /// crate forbids unsafe, so read the effective uid off the owner of a file just created.
 #[cfg(unix)]
 fn running_as_root() -> bool {
-    let probe = temp_path("euid-probe");
+    let dir = TempDir::new("euid-probe");
+    let probe = dir.path("probe");
     std::fs::write(&probe, b"x").unwrap();
-    let root = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&probe).unwrap()) == 0;
-    let _ = std::fs::remove_file(&probe);
-    root
+    std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&probe).unwrap()) == 0
 }
 
-/// RED (codeaudit secret-file LOW): a directory the process may not open is refused as a
-/// directory (INVALID, the not-regular text), not as a bare DENIED "Permission denied" that never
-/// says the operator pointed the credential at a folder. (On Windows every directory open fails
-/// this way.) RED before the fix: it answered DENIED. It runs as root too (root opens the
-/// directory, and the answer is the same), so it is never a silent pass.
 #[cfg(unix)]
 #[test]
 fn an_unopenable_directory_is_refused_as_a_directory() {
     use std::os::unix::fs::PermissionsExt;
-    let d = temp_path("dir-denied");
+    let dir = TempDir::new("dir-denied");
+    let d = dir.path("sub");
     std::fs::create_dir_all(&d).unwrap();
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
     let e = resolve(path(&d));
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _ = std::fs::remove_dir(&d);
     let e = e.expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid, "{}", e.message);
     assert!(
@@ -478,8 +488,6 @@ fn an_unopenable_directory_is_refused_as_a_directory() {
     );
 }
 
-/// An unreadable regular file is refused as DENIED with the std error text, not as a
-/// not-a-regular-file INVALID (that wording is for directories, devices and fifos).
 #[cfg(unix)]
 #[test]
 fn an_unreadable_regular_file_is_refused_as_denied() {
@@ -487,13 +495,13 @@ fn an_unreadable_regular_file_is_refused_as_denied() {
     if running_as_root() {
         return;
     }
-    let f = temp_path("file-denied");
+    let dir = TempDir::new("file-denied");
+    let f = dir.path("secret");
     std::fs::write(&f, b"s3cret").unwrap();
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
     let denied = std::fs::File::open(&f).expect_err("0o000 is unreadable");
     let e = resolve(path(&f));
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let _ = std::fs::remove_file(&f);
     let e = e.expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Denied, "{}", e.message);
     assert_eq!(
@@ -621,7 +629,8 @@ fn a_reader_longer_than_its_hint_grows_and_resolves_whole() {
 #[test]
 fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
     use std::os::unix::fs::PermissionsExt;
-    let fifo = temp_path("fifo-denied");
+    let dir = TempDir::new("fifo-denied");
+    let fifo = dir.path("fifo");
     let made = std::process::Command::new("mkfifo")
         .arg(&fifo)
         .status()
@@ -629,7 +638,6 @@ fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
     assert!(made.success(), "mkfifo made the fifo");
     std::fs::set_permissions(&fifo, std::fs::Permissions::from_mode(0o000)).unwrap();
     let e = resolve(path(&fifo));
-    let _ = std::fs::remove_file(&fifo);
     let e = e.expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid, "{}", e.message);
     assert_eq!(
@@ -648,7 +656,8 @@ fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
 /// well-formed line and shows why the path did not match, as an unknown setting key already is.
 #[test]
 fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
-    let missing = temp_path("ctl-missing");
+    let dir = TempDir::new("ctl-missing");
+    let missing = dir.path("missing");
     let raw = format!("{}\n\u{1b}[2J\r\u{2028}\u{2029}", missing.display());
     let mut settings = serde_json::Map::new();
     settings.insert("path".into(), raw.into());
@@ -673,10 +682,9 @@ fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
     // A file name holding a newline exists only where the filesystem allows one (not Windows).
     #[cfg(unix)]
     {
-        let empty = temp_path("ctl-empty\n");
+        let empty = dir.path("ctl-empty\n");
         std::fs::write(&empty, b"").unwrap();
         let e = resolve(path(&empty)).expect_err("refused");
-        let _ = std::fs::remove_file(&empty);
         assert_eq!(e.kind, SecretErrorKind::Invalid, "{}", e.message);
         assert!(e.message.contains("EMPTY"), "{:?}", e.message);
         assert!(!e.message.chars().any(char::is_control), "{:?}", e.message);
@@ -695,12 +703,11 @@ fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
 #[cfg(unix)]
 #[test]
 fn a_socket_is_refused_as_a_socket() {
-    let sock = temp_path("sock");
-    let _ = std::fs::remove_file(&sock);
+    let dir = TempDir::new("sock");
+    let sock = dir.path("sock");
     let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind the socket");
     let e = resolve(path(&sock));
     drop(listener);
-    let _ = std::fs::remove_file(&sock);
     let e = e.expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::Invalid, "{}", e.message);
     assert!(
@@ -714,13 +721,11 @@ fn a_socket_is_refused_as_a_socket() {
 /// that file, never its trimmed spelling (the blank check trims; the open must not).
 #[test]
 fn a_non_blank_path_is_opened_untrimmed() {
-    let dir = temp_path("untrimmed");
-    std::fs::create_dir_all(&dir).unwrap();
-    let spaced = dir.join(" key ");
+    let dir = TempDir::new("untrimmed");
+    let spaced = dir.path(" key ");
     std::fs::write(&spaced, b"spaced").unwrap();
-    std::fs::write(dir.join("key"), b"trimmed").unwrap();
+    std::fs::write(dir.path("key"), b"trimmed").unwrap();
     let got = resolve(path(&spaced));
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(got.expect("resolves").as_slice(), b"spaced");
 }
 
@@ -839,8 +844,9 @@ fn a_shown_path_matches_the_per_character_escape() {
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_open_pins_target_before_reopening_for_read() {
-    let target = temp_path("pin-target");
-    let link = temp_path("pin-link");
+    let dir = TempDir::new("pin");
+    let target = dir.path("pin-target");
+    let link = dir.path("pin-link");
     std::fs::write(&target, b"pinned-secret").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
 
@@ -853,9 +859,6 @@ fn linux_open_pins_target_before_reopening_for_read() {
     .expect("reopens the originally pinned regular file");
     let bytes = read_bounded(&mut file, md.len(), link_str).expect("reads pinned bytes");
     assert_eq!(bytes.as_slice(), b"pinned-secret");
-
-    let _ = std::fs::remove_file(&link);
-    let _ = std::fs::remove_file(&target);
 }
 
 #[test]
@@ -883,13 +886,13 @@ fn linux_missing_procfs_reports_explicit_unavailable_prerequisite() {
 
     #[cfg(target_os = "linux")]
     {
-        let target = temp_path("missing-procfs");
+        let dir = TempDir::new("missing-procfs");
+        let target = dir.path("target");
         std::fs::write(&target, b"secret-bytes").unwrap();
         let target_str = target.to_str().unwrap();
-        let missing_proc = temp_path("no-proc-fd");
+        let missing_proc = dir.path("no-proc-fd");
         let err = open_regular_with_proc_dir(target_str, missing_proc.to_str().unwrap(), || {})
             .expect_err("reopening without /proc/self/fd must fail explicitly");
-        let _ = std::fs::remove_file(&target);
         assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
         assert!(err.message.contains("/proc/self/fd"), "{}", err.message);
         assert!(err.message.contains("procfs"), "{}", err.message);
@@ -907,7 +910,8 @@ fn linux_missing_procfs_reports_explicit_unavailable_prerequisite() {
 fn non_linux_open_rejects_world_writable_directories_and_allows_private_directories() {
     use std::os::unix::fs::PermissionsExt;
 
-    let root = temp_path("non-linux-guard");
+    let guard_dir = TempDir::new("non-linux-guard");
+    let root = guard_dir.path("root");
     let private_dir = root.join("private");
     let group_dir = root.join("group");
     let world_dir = root.join("world");
@@ -957,8 +961,6 @@ fn non_linux_open_rejects_world_writable_directories_and_allows_private_director
         assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
         assert!(err.message.contains("world-writable"), "{}", err.message);
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -974,7 +976,8 @@ fn offline_resolution_flag_matches_dropped_in_feature() {
 fn concurrent_file_truncation_is_refused_as_unavailable() {
     use std::io::Write as _;
 
-    let p = temp_path("truncated-mid-read");
+    let dir = TempDir::new("truncated-mid-read");
+    let p = dir.path("secret");
     let mut writer = std::fs::OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -986,9 +989,9 @@ fn concurrent_file_truncation_is_refused_as_unavailable() {
     writer.flush().unwrap();
 
     let mut reader = std::fs::File::open(&p).unwrap();
-    let initial_len = reader.metadata().unwrap().len();
+    let initial_md = reader.metadata().unwrap();
     let mut truncated = false;
-    let err = read_regular_file(&mut reader, initial_len, p.to_str().unwrap(), || {
+    let err = read_regular_file(&mut reader, &initial_md, p.to_str().unwrap(), || {
         if !truncated {
             truncated = true;
             writer.set_len(0).unwrap();
@@ -997,19 +1000,84 @@ fn concurrent_file_truncation_is_refused_as_unavailable() {
     .expect_err("truncated file must fail closed as unavailable");
     assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
     assert!(err.message.contains("truncated"), "{}", err.message);
-    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn concurrent_truncate_and_regrow_is_refused_as_unavailable() {
+    use std::io::{Seek as _, Write as _};
+
+    let dir = TempDir::new("truncate-regrow");
+    let p = dir.path("secret");
+    let mut writer = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .open(&p)
+        .unwrap();
+    writer.write_all(&vec![b'a'; 128 * 1024]).unwrap();
+    writer.flush().unwrap();
+
+    let mut reader = std::fs::File::open(&p).unwrap();
+    let initial_md = reader.metadata().unwrap();
+    let mut mutated = false;
+    let err = read_regular_file(&mut reader, &initial_md, p.to_str().unwrap(), || {
+        if !mutated {
+            mutated = true;
+            // Truncate so the reader observes premature EOF, then regrow to >= initial_len before
+            // post-read fstat runs.
+            writer.set_len(0).unwrap();
+            writer.seek(std::io::SeekFrom::Start(0)).unwrap();
+            writer.write_all(&vec![b'b'; 128 * 1024]).unwrap();
+            writer.flush().unwrap();
+        }
+    })
+    .expect_err("truncate-then-regrow must fail closed as unavailable");
+    assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
+}
+
+#[test]
+fn concurrent_in_place_rewrite_is_refused_as_unavailable() {
+    use std::io::{Seek as _, Write as _};
+
+    let dir = TempDir::new("in-place-rewrite");
+    let p = dir.path("secret");
+    let mut writer = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .open(&p)
+        .unwrap();
+    writer.write_all(&vec![b'a'; 128 * 1024]).unwrap();
+    writer.flush().unwrap();
+
+    let mut reader = std::fs::File::open(&p).unwrap();
+    let initial_md = reader.metadata().unwrap();
+    let mut rewritten = false;
+    let err = read_regular_file(&mut reader, &initial_md, p.to_str().unwrap(), || {
+        if !rewritten {
+            rewritten = true;
+            // Overwrite with different bytes of identical total length between reads.
+            writer.seek(std::io::SeekFrom::Start(0)).unwrap();
+            writer.write_all(&vec![b'b'; 128 * 1024]).unwrap();
+            writer.flush().unwrap();
+        }
+    })
+    .expect_err("concurrent in-place rewrite must fail closed as unavailable");
+    assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
 }
 
 #[cfg(unix)]
 #[test]
 fn non_linux_metadata_error_is_propagated() {
-    let f = temp_path("meta-err-file");
+    let dir = TempDir::new("meta-err-file");
+    let f = dir.path("file");
     std::fs::write(&f, b"secret").unwrap();
     let child = f.join("child");
     let err = open_regular_non_linux(child.to_str().unwrap())
         .expect_err("NotADirectory metadata error must propagate");
     assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
-    let _ = std::fs::remove_file(&f);
 }
 
 #[test]
