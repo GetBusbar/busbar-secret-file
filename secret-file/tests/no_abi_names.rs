@@ -129,13 +129,16 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                     word.push(c);
                 }
                 if matches!(word.as_str(), "r" | "br") && matches!(chars.peek(), Some('#' | '"')) {
+                    let mut look_raw = chars.clone();
                     let mut hashes = 0;
-                    while chars.next_if_eq(&'#').is_some() {
+                    while look_raw.next_if_eq(&'#').is_some() {
                         hashes += 1;
                     }
-                    chars.next();
-                    skip_string(&mut chars, &mut line, hashes);
-                    continue;
+                    if look_raw.next() == Some('"') {
+                        chars = look_raw;
+                        skip_string(&mut chars, &mut line, hashes);
+                        continue;
+                    }
                 }
                 out.push((line, Tok::Word(word)));
             }
@@ -209,4 +212,10 @@ fn the_source_names_no_sdk_wire_path() {
         "the typed interface hides the wire:\n{}",
         found.join("\n")
     );
+}
+
+#[test]
+fn raw_identifier_does_not_swallow_following_sdk_path() {
+    let found = scan("let r#type = 1;\nbusbar_plugin_sdk::secret::tag::VALUE;\n");
+    assert_eq!(found.len(), 1, "expected SDK path after r#type: {found:?}");
 }
