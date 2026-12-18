@@ -15,12 +15,19 @@ fn instance_settings(bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-/// A process-unique temp path, so parallel tests never share one.
+/// A process-unique temp path inside a private 0700 fixture directory, so parallel tests never
+/// share paths and non-Linux directory permission checks do not fail on a 01777 system temp dir.
 fn temp_path(tag: &str) -> std::path::PathBuf {
     static CTR: AtomicU64 = AtomicU64::new(0);
-    std::env::temp_dir().join(format!(
-        "busbar-secret-file-t-{tag}-{}-{}",
-        std::process::id(),
+    let root = std::env::temp_dir().join(format!("busbar-secret-file-root-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    root.join(format!(
+        "busbar-secret-file-t-{tag}-{}",
         CTR.fetch_add(1, Ordering::SeqCst)
     ))
 }
@@ -293,6 +300,7 @@ fn an_io_error_is_classified_config_or_transient_by_its_kind() {
         ErrorKind::NetworkDown,
         ErrorKind::NetworkUnreachable,
         ErrorKind::HostUnreachable,
+        ErrorKind::ConnectionRefused,
         ErrorKind::ConnectionReset,
         ErrorKind::ConnectionAborted,
         ErrorKind::NotConnected,
@@ -960,4 +968,63 @@ fn offline_resolution_flag_matches_dropped_in_feature() {
         <crate::door::File as Secret>::OFFLINE,
         !cfg!(feature = "dropped-in")
     );
+}
+
+#[test]
+fn concurrent_file_truncation_is_refused_as_unavailable() {
+    use std::io::Write as _;
+
+    let p = temp_path("truncated-mid-read");
+    let mut writer = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .open(&p)
+        .unwrap();
+    writer.write_all(&vec![b'x'; 128 * 1024]).unwrap();
+    writer.flush().unwrap();
+
+    let mut reader = std::fs::File::open(&p).unwrap();
+    let initial_len = reader.metadata().unwrap().len();
+    let mut truncated = false;
+    let err = read_regular_file(&mut reader, initial_len, p.to_str().unwrap(), || {
+        if !truncated {
+            truncated = true;
+            writer.set_len(0).unwrap();
+        }
+    })
+    .expect_err("truncated file must fail closed as unavailable");
+    assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
+    assert!(err.message.contains("truncated"), "{}", err.message);
+    let _ = std::fs::remove_file(&p);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_linux_metadata_error_is_propagated() {
+    let f = temp_path("meta-err-file");
+    std::fs::write(&f, b"secret").unwrap();
+    let child = f.join("child");
+    let err = open_regular_non_linux(child.to_str().unwrap())
+        .expect_err("NotADirectory metadata error must propagate");
+    assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
+    let _ = std::fs::remove_file(&f);
+}
+
+#[test]
+fn denied_and_unavailable_map_to_expected_sdk_fail_status_and_codes() {
+    use busbar_plugin_sdk::fail::{failed, refused, Fail};
+    use busbar_plugin_sdk::types::Status;
+
+    let denied: Fail = SecretModuleError::new(SecretErrorKind::Denied, "denied").into();
+    assert_eq!(denied.status(), Status::REFUSED);
+    assert_eq!(denied.code(), refused::R_DENIED);
+    assert_eq!(denied.text(), "denied");
+
+    let unavailable: Fail =
+        SecretModuleError::new(SecretErrorKind::Unavailable, "unavailable").into();
+    assert_eq!(unavailable.status(), Status::FAILED);
+    assert_eq!(unavailable.code(), failed::F_UNAVAILABLE);
+    assert_eq!(unavailable.text(), "unavailable");
 }
