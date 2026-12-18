@@ -106,7 +106,7 @@ well-formed line. Refusals of the settings themselves (malformed or non-object s
 | Directory, device node, fifo or socket (including one the process may not open) | `INVALID`, naming the file type |
 | File larger than `HARD_MAX_BYTES`, at open or during the read | `INVALID`, naming the path and the bound |
 | Linux: reopening the pinned descriptor through `/proc/self/fd` fails with `NotFound` or `NotADirectory` | `UNAVAILABLE`, naming the missing procfs prerequisite (other reopen errors map as above, e.g. permission denied → `DENIED`) |
-| Non-Linux Unix: the immediate parent of the path or of its canonical target is world-writable, or either ancestor chain has a non-sticky world-writable directory | `INVALID` (`refusing non-pinned open inside world-writable directory`) |
+| Non-Linux Unix: the immediate parent of the path or of its canonical target is group- or world-writable, or either ancestor chain has a non-sticky group- or world-writable directory | `INVALID` (`refusing non-pinned open inside group- or world-writable directory (fail-closed)`) |
 
 ## Security
 
@@ -122,8 +122,8 @@ well-formed line. Refusals of the settings themselves (malformed or non-object s
   `O_NONBLOCK | O_NOCTTY`, which closes the gap between checking the path and opening it.
 - **Non-Linux Unix.** No safe descriptor-pinned reopen is available there, so the plugin checks the
   file type before the open. It then checks both the given path and its canonicalized symlink target,
-  refusing either one whose immediate parent directory is world-writable (sticky or not) or whose
-  ancestor chain contains a non-sticky world-writable directory. It opens the canonicalized path with `O_NONBLOCK | O_NOCTTY` and re-checks
+  refusing either one whose immediate parent directory is group- or world-writable (sticky or not) or whose
+  ancestor chain contains a non-sticky group- or world-writable directory (`refusing non-pinned open inside group- or world-writable directory (fail-closed)`). It opens the canonicalized path with `O_NONBLOCK | O_NOCTTY | O_NOFOLLOW` and re-checks
   that the opened handle is a regular file.
 - **Wiped buffers.** Bytes are read straight into one zeroizing buffer, sized from the opened handle's
   length and lent at most 64 KiB per read. If a reader outruns its stated length, the bytes move into a

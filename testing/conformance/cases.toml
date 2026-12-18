@@ -37,7 +37,9 @@ expect = "config"
 code = "R_CONFIG"
 text = "takes no settings; remove settings.path"
 
-# Resolving a real file (every refusal, the freed-block wipe) is judged by the unit tests in secret-file/src/tests.
+# Resolving a real file and every refusal are judged by the unit tests in secret-file/src/tests
+# (including allocation-cap and read-width checks in wiping_tests.rs). The freed-block wipe
+# check is deferred pending SDK test-host `Watch` availability (see ASSERTION-MIGRATION.md).
 [[secret]]
 name = "a regular file resolves byte for byte"
 settings = {}
