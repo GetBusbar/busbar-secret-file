@@ -72,5 +72,10 @@ fn growth_near_the_read_limit_caps_the_allocation() {
     let held = read_bounded(&mut reader, HARD_MAX_BYTES - 1, "/growing")
         .expect("the reader resolves at the bound");
     assert_eq!(held.len(), MAX_SECRET_LEN);
-    assert_eq!(held.capacity(), MAX_SECRET_LEN + 1);
+    assert_eq!(held.capacity(), MAX_SECRET_LEN);
+
+    let mut over = std::io::repeat(0xa5).take(HARD_MAX_BYTES + 1);
+    let err = read_bounded(&mut over, HARD_MAX_BYTES - 1, "/growing-over")
+        .expect_err("1-byte probe must detect overflow past HARD_MAX_BYTES");
+    assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
 }
