@@ -79,3 +79,26 @@ fn growth_near_the_read_limit_caps_the_allocation() {
         .expect_err("1-byte probe must detect overflow past HARD_MAX_BYTES");
     assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
 }
+
+#[test]
+fn probing_a_near_limit_capacity_boundary_does_not_grow_on_eof() {
+    use std::io::Read as _;
+
+    // hint = HARD_MAX_BYTES - 2 preallocates MAX_SECRET_LEN - 1 bytes (above limit / 2).
+    // Ending right at that boundary must probe EOF in 1 byte without allocating a ~16 MiB copy.
+    let hint = HARD_MAX_BYTES - 2;
+    let mut at_boundary = std::io::repeat(0x5a).take(HARD_MAX_BYTES - 1);
+    let held = read_bounded(&mut at_boundary, hint, "/near-eof").expect("EOF at capacity boundary");
+    assert_eq!(held.len(), MAX_SECRET_LEN - 1);
+    assert_eq!(held.capacity(), MAX_SECRET_LEN - 1);
+    drop(held);
+
+    let mut at_limit = std::io::repeat(0x5a).take(HARD_MAX_BYTES);
+    let held = read_bounded(&mut at_limit, hint, "/near-limit").expect("grows cleanly to limit");
+    assert_eq!(held.len(), MAX_SECRET_LEN);
+    drop(held);
+
+    let mut over = std::io::repeat(0x5a).take(HARD_MAX_BYTES + 1);
+    let err = read_bounded(&mut over, hint, "/near-over").expect_err("overflow past bound");
+    assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
+}
