@@ -641,15 +641,21 @@ fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
 #[test]
 fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
     let missing = temp_path("ctl-missing");
-    let raw = format!("{}\n\u{1b}[2J\r", missing.display());
+    let raw = format!("{}\n\u{1b}[2J\r\u{2028}\u{2029}", missing.display());
     let mut settings = serde_json::Map::new();
     settings.insert("path".into(), raw.into());
     let e = resolve(settings).expect_err("refused");
     assert_eq!(e.kind, SecretErrorKind::NotFound, "{}", e.message);
-    assert!(!e.message.chars().any(char::is_control), "{:?}", e.message);
+    assert!(
+        !e.message
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
+        "{:?}",
+        e.message
+    );
     assert!(
         e.message.starts_with(&format!(
-            "secret file:{}\\n\\u{{1b}}[2J\\r cannot resolve: ",
+            "secret file:{}\\n\\u{{1b}}[2J\\r\\u{{2028}}\\u{{2029}} cannot resolve: ",
             missing.display()
         )),
         "{:?}",
@@ -895,26 +901,31 @@ fn non_linux_open_rejects_world_writable_directories_and_allows_private_director
 
     let root = temp_path("non-linux-guard");
     let private_dir = root.join("private");
+    let group_dir = root.join("group");
     let world_dir = root.join("world");
     let sticky_dir = root.join("sticky");
     let nested_under_world = world_dir.join("sub");
     std::fs::create_dir_all(&private_dir).unwrap();
+    std::fs::create_dir_all(&group_dir).unwrap();
     std::fs::create_dir_all(&world_dir).unwrap();
     std::fs::create_dir_all(&sticky_dir).unwrap();
     std::fs::create_dir_all(&nested_under_world).unwrap();
 
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::set_permissions(&private_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&group_dir, std::fs::Permissions::from_mode(0o770)).unwrap();
     std::fs::set_permissions(&world_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
     std::fs::set_permissions(&sticky_dir, std::fs::Permissions::from_mode(0o1777)).unwrap();
     std::fs::set_permissions(&nested_under_world, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     let private_file = private_dir.join("ok");
+    let group_file = group_dir.join("bad");
     let world_file = world_dir.join("bad");
     let sticky_file = sticky_dir.join("bad");
     let nested_file = nested_under_world.join("bad");
     let link_to_world = private_dir.join("link");
     std::fs::write(&private_file, b"private-secret").unwrap();
+    std::fs::write(&group_file, b"group-secret").unwrap();
     std::fs::write(&world_file, b"world-secret").unwrap();
     std::fs::write(&sticky_file, b"sticky-secret").unwrap();
     std::fs::write(&nested_file, b"nested-secret").unwrap();
@@ -926,12 +937,27 @@ fn non_linux_open_rejects_world_writable_directories_and_allows_private_director
         read_bounded(&mut file, md.len(), private_file.to_str().unwrap()).expect("reads bytes");
     assert_eq!(bytes.as_slice(), b"private-secret");
 
-    for bad in [&world_file, &sticky_file, &nested_file, &link_to_world] {
+    for bad in [
+        &group_file,
+        &world_file,
+        &sticky_file,
+        &nested_file,
+        &link_to_world,
+    ] {
         let err = open_regular_non_linux(bad.to_str().unwrap())
-            .expect_err("world-writable directory or ancestor must be refused");
+            .expect_err("group- or world-writable directory or ancestor must be refused");
         assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
         assert!(err.message.contains("world-writable"), "{}", err.message);
     }
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn offline_resolution_flag_matches_dropped_in_feature() {
+    use busbar_plugin_sdk::typed::secret::Secret;
+    assert_eq!(
+        <crate::door::File as Secret>::OFFLINE,
+        !cfg!(feature = "dropped-in")
+    );
 }
