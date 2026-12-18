@@ -37,3 +37,4 @@ cdylib = ["BUSBAR_PLUGIN_CDYLIB"]
 [dev-dependencies]
 # The wire golden recorder (tests/wire_golden.rs) drives the logic crate's image over the SDK host side.
 busbar-secret-file = { path = "../secret-file", features = ["golden"] }
+serde_json = { workspace = true }

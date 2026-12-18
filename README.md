@@ -101,7 +101,7 @@ well-formed line. Refusals of the settings themselves (malformed or non-object s
 | Settings are not a JSON object | `INVALID` |
 | File missing | `NOT_FOUND` |
 | Permission denied | `DENIED` |
-| Transient I/O (`EMFILE`, `ENFILE`, `EIO`, timeouts, network-filesystem errors, out of memory) | `UNAVAILABLE` |
+| Transient I/O (`EMFILE`, `ENFILE`, `EIO`, timeouts, network-filesystem errors, out of memory), premature EOF, or concurrent file modification/truncation during read | `UNAVAILABLE` |
 | Empty file | `INVALID` (`resolved to an EMPTY file`) |
 | Directory, device node, fifo or socket (including one the process may not open) | `INVALID`, naming the file type |
 | File larger than `HARD_MAX_BYTES`, at open or during the read | `INVALID`, naming the path and the bound |
@@ -110,12 +110,14 @@ well-formed line. Refusals of the settings themselves (malformed or non-object s
 
 ## Security
 
-- **Fail-closed.** Through Busbar's config path, a malformed reference (relative, blank, containing a
+- **Fail-closed & atomic updates.** Through Busbar's config path, a malformed reference (relative, blank, containing a
   NUL byte, or carrying an extra key) is refused by core's binder against `D_REF_SCHEMA` before
   `resolve` runs; the plugin's direct `resolve` entry point does not itself require an absolute path.
   Every unexpected file type, size overrun or I/O failure (other than an interrupted read, which is
-  repeated) is refused. Nothing falls back to a default or a
-  partial value.
+  repeated) is refused. Concurrent in-place writes or truncation during a read are detected from
+  the opened handle's length and modification metadata and refused `UNAVAILABLE` so no mixed-version or
+  partial secret is returned; operators should rotate secret files via atomic rename replacement rather
+  than overwriting files in place. Nothing falls back to a default or a partial value.
 - **No device or fifo side effects.** On Linux the path is pinned with `O_PATH`, which follows symlinks
   without running a device driver's open or blocking on a fifo. The pinned descriptor is checked to be a
   regular file. That exact object is then reopened for reading through `/proc/self/fd` with
