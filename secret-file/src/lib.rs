@@ -435,7 +435,6 @@ fn read_bounded_with(
                 }
             };
             if !notified {
-                notified = true;
                 after_first_read();
             }
             if n > 0 {
