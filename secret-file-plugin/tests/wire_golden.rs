@@ -67,72 +67,78 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         .collect()
 }
 
+#[cfg(unix)]
 #[test]
-fn denied_and_unavailable_sdk_boundary_assertions() {
-    use busbar_plugin_sdk::fail::{failed, refused, Fail};
+fn denied_resolver_wire_response_encodes_r_denied() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use busbar_plugin_sdk::fail::refused;
     use busbar_plugin_sdk::records::{tag, FailRec, Records};
+    use busbar_plugin_sdk::types::Status;
+
+    struct Cleanup(std::path::PathBuf, std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.1, std::fs::Permissions::from_mode(0o600));
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-secret-file-denied-wire-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let denied_file = dir.join("unreadable");
+    let _cleanup = Cleanup(dir, denied_file.clone());
+    std::fs::write(&denied_file, b"secret").unwrap();
+    std::fs::set_permissions(&denied_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    if std::fs::File::open(&denied_file).is_err() {
+        let ref_json = serde_json::json!({ "path": denied_file }).to_string();
+        let log = golden::secret(
+            &busbar_secret_file::PLUGIN,
+            b"{}",
+            &[ref_json.as_bytes()],
+            |_| Vec::new(),
+        );
+        let resolve_line = log
+            .lines()
+            .find(|line| line.starts_with("resolve.0 "))
+            .expect("resolve.0 wire line");
+        let mut parts = resolve_line.split_whitespace();
+        let _label = parts.next().unwrap();
+        let status: u32 = parts.next().unwrap().parse().unwrap();
+        let wire_bytes = decode_hex(parts.next().unwrap());
+        assert_eq!(status, Status::REFUSED.0);
+        let recs: Vec<_> = Records::new(&wire_bytes)
+            .map(|r| r.expect("valid wire record"))
+            .collect();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].tag, tag::FAIL);
+        let (head, detail) = recs[0].pod_tail::<FailRec>().expect("FAIL record");
+        assert_eq!(
+            (head.status, head.code),
+            (Status::REFUSED.0, refused::R_DENIED)
+        );
+        assert!(
+            std::str::from_utf8(detail)
+                .unwrap()
+                .contains("cannot resolve:"),
+            "unexpected fail detail: {:?}",
+            std::str::from_utf8(detail)
+        );
+    }
+}
+
+#[test]
+fn synthetic_sdk_unavailable_fail_boundary() {
+    use busbar_plugin_sdk::fail::{failed, Fail};
     use busbar_plugin_sdk::types::Status;
 
     let unavailable = Fail::failed_because(failed::F_UNAVAILABLE, "transient backend error");
     assert_eq!(unavailable.status(), Status::FAILED);
     assert_eq!(unavailable.code(), failed::F_UNAVAILABLE);
-
-    let denied_fail = Fail::refused_because(refused::R_DENIED, "permission denied");
-    assert_eq!(denied_fail.status(), Status::REFUSED);
-    assert_eq!(denied_fail.code(), refused::R_DENIED);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let dir = std::env::temp_dir().join(format!(
-            "busbar-secret-file-denied-wire-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let denied_file = dir.join("unreadable");
-        std::fs::write(&denied_file, b"secret").unwrap();
-        std::fs::set_permissions(&denied_file, std::fs::Permissions::from_mode(0o000)).unwrap();
-
-        if std::fs::File::open(&denied_file).is_err() {
-            let ref_json = format!(r#"{{"path":"{}"}}"#, denied_file.display());
-            let log = golden::secret(
-                &busbar_secret_file::PLUGIN,
-                b"{}",
-                &[ref_json.as_bytes()],
-                |_| Vec::new(),
-            );
-            let resolve_line = log
-                .lines()
-                .find(|line| line.starts_with("resolve.0 "))
-                .expect("resolve.0 wire line");
-            let mut parts = resolve_line.split_whitespace();
-            let _label = parts.next().unwrap();
-            let status: u32 = parts.next().unwrap().parse().unwrap();
-            let wire_bytes = decode_hex(parts.next().unwrap());
-            assert_eq!(status, Status::REFUSED.0);
-            let recs: Vec<_> = Records::new(&wire_bytes)
-                .map(|r| r.expect("valid wire record"))
-                .collect();
-            assert_eq!(recs.len(), 1);
-            assert_eq!(recs[0].tag, tag::FAIL);
-            let (head, detail) = recs[0].pod_tail::<FailRec>().expect("FAIL record");
-            assert_eq!(
-                (head.status, head.code),
-                (Status::REFUSED.0, refused::R_DENIED)
-            );
-            assert!(
-                std::str::from_utf8(detail)
-                    .unwrap()
-                    .contains("cannot resolve:"),
-                "unexpected fail detail: {:?}",
-                std::str::from_utf8(detail)
-            );
-        }
-
-        let _ = std::fs::set_permissions(&denied_file, std::fs::Permissions::from_mode(0o600));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
