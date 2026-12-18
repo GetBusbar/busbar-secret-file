@@ -127,50 +127,95 @@ fn procfs_reopen_error(path: &str, e: &std::io::Error) -> SecretModuleError {
 /// FIFO), check that the pinned descriptor is a regular file, then reopen that exact pinned object
 /// through `proc_fd_dir` (`/proc/self/fd` in production). `after_pin` runs between pinning and
 /// reopening for race tests.
+// busbar:request-path
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect,
+        clippy::or_fun_call,
+        clippy::needless_pass_by_value,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason
+    )
+)]
 #[cfg(target_os = "linux")]
-fn open_regular_with_proc_dir(
-    path: &str,
-    proc_fd_dir: &str,
-    after_pin: impl FnOnce(),
-) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
+mod proc_fd {
+    pub(super) fn open_regular_with_proc_dir(
+        path: &str,
+        proc_fd_dir: &str,
+        after_pin: impl FnOnce(),
+    ) -> crate::SecretResult<(std::fs::File, std::fs::Metadata)> {
+        use std::io::Write as _;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
 
-    let io = |e: std::io::Error| io_refusal(path, &e);
-    let mut pin_options = std::fs::OpenOptions::new();
-    pin_options.read(true).custom_flags(libc::O_PATH);
-    let pinned = pin_options.open(path).map_err(io)?;
-    let pinned_md = pinned.metadata().map_err(io)?;
-    if !pinned_md.is_file() {
-        return Err(not_regular(path, &pinned_md));
+        let mut pin_options = std::fs::OpenOptions::new();
+        pin_options.read(true).custom_flags(libc::O_PATH);
+        let pinned = pin_options
+            .open(path)
+            .map_err(|e| crate::io_refusal(path, &e))?;
+        let pinned_md = pinned.metadata().map_err(|e| crate::io_refusal(path, &e))?;
+        if !pinned_md.is_file() {
+            return Err(crate::not_regular(path, &pinned_md));
+        }
+        after_pin();
+
+        let mut fd_buf = [0u8; 512];
+        let mut cursor = std::io::Cursor::new(&mut fd_buf[..]);
+        if write!(cursor, "{proc_fd_dir}/{}", pinned.as_raw_fd()).is_err() {
+            return Err(crate::io_refusal(
+                path,
+                &std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "procfs descriptor path exceeds bounded buffer",
+                ),
+            ));
+        }
+        let len = usize::try_from(cursor.position()).unwrap_or(fd_buf.len());
+        let fd_path = std::str::from_utf8(&fd_buf[..len]).map_err(|_| {
+            crate::io_refusal(
+                path,
+                &std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "procfs descriptor path is not valid UTF-8",
+                ),
+            )
+        })?;
+
+        let mut read_options = std::fs::OpenOptions::new();
+        read_options
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+        let file = read_options
+            .open(fd_path)
+            .map_err(|e| crate::procfs_reopen_error(path, &e))?;
+        let md = file.metadata().map_err(|e| crate::io_refusal(path, &e))?;
+        if !md.is_file() {
+            return Err(crate::not_regular(path, &md));
+        }
+        Ok((file, md))
     }
-    after_pin();
-    let fd_path = format!("{proc_fd_dir}/{}", pinned.as_raw_fd());
-    let mut read_options = std::fs::OpenOptions::new();
-    read_options
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-    let file = read_options
-        .open(&fd_path)
-        .map_err(|e| procfs_reopen_error(path, &e))?;
-    let md = file.metadata().map_err(io)?;
-    if !md.is_file() {
-        return Err(not_regular(path, &md));
-    }
-    Ok((file, md))
 }
+
+#[cfg(all(target_os = "linux", test))]
+use proc_fd::open_regular_with_proc_dir;
 
 #[cfg(all(target_os = "linux", test))]
 fn open_regular_after_pin(
     path: &str,
     after_pin: impl FnOnce(),
 ) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
-    open_regular_with_proc_dir(path, "/proc/self/fd", after_pin)
+    proc_fd::open_regular_with_proc_dir(path, "/proc/self/fd", after_pin)
 }
 
 #[cfg(target_os = "linux")]
 fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> {
-    open_regular_with_proc_dir(path, "/proc/self/fd", || {})
+    proc_fd::open_regular_with_proc_dir(path, "/proc/self/fd", || {})
 }
 
 /// On non-Linux Unix, the kernel provides no safe descriptor-pinned reopen without `unsafe`.
@@ -263,6 +308,31 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
     Ok((file, md))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    mtime_nsec: (i64, i64),
+    #[cfg(unix)]
+    ctime_nsec: (i64, i64),
+}
+
+impl FileStamp {
+    fn from_metadata(md: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            len: md.len(),
+            modified: md.modified().ok(),
+            #[cfg(unix)]
+            mtime_nsec: (md.mtime(), md.mtime_nsec()),
+            #[cfg(unix)]
+            ctime_nsec: (md.ctime(), md.ctime_nsec()),
+        }
+    }
+}
+
 /// Read `path` whole (like `std::fs::read`), once the OPENED handle is a regular
 /// file (its `fstat`, not whatever the path named before the open). On Linux, `open_regular`
 /// pins the target with `O_PATH` and reopens via `/proc/self/fd`, closing the TOCTOU window so
@@ -273,30 +343,41 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
 /// replacement between precheck and open can still open the replacement before rejection.
 fn read_file(path: &str) -> SecretResult<SecureVec> {
     let (mut file, md) = open_regular(path)?;
-    read_regular_file(&mut file, md.len(), path, || {})
+    read_regular_file(&mut file, &md, path, || {})
 }
 
 fn read_regular_file(
     file: &mut std::fs::File,
-    initial_len: u64,
+    initial_md: &std::fs::Metadata,
     path: &str,
     after_first_read: impl FnMut(),
 ) -> SecretResult<SecureVec> {
+    let initial_len = initial_md.len();
     if initial_len > HARD_MAX_BYTES {
         return Err(over_bound(path));
     }
     let buf = read_bounded_with(file, initial_len, path, after_first_read)?;
-    if (buf.len() as u64) < initial_len {
-        let current_len = file.metadata().map_err(|e| io_refusal(path, &e))?.len();
-        if current_len < initial_len {
-            return Err(SecretModuleError::new(
-                SecretErrorKind::Unavailable,
-                format!(
-                    "secret file:{} truncated during read (expected {initial_len} bytes, file is now {current_len} bytes)",
-                    Shown(path)
-                ),
-            ));
-        }
+    if initial_md.is_file() && (buf.len() as u64) < initial_len {
+        return Err(SecretModuleError::new(
+            SecretErrorKind::Unavailable,
+            format!(
+                "secret file:{} truncated during read (expected {initial_len} bytes, read {} bytes)",
+                Shown(path),
+                buf.len()
+            ),
+        ));
+    }
+    let after_md = file.metadata().map_err(|e| io_refusal(path, &e))?;
+    if FileStamp::from_metadata(&after_md) != FileStamp::from_metadata(initial_md)
+        || (initial_len > 0 && (buf.len() as u64) != after_md.len())
+    {
+        return Err(SecretModuleError::new(
+            SecretErrorKind::Unavailable,
+            format!(
+                "secret file:{} modified during read; use atomic rename replacement for updates",
+                Shown(path)
+            ),
+        ));
     }
     Ok(buf)
 }
@@ -353,19 +434,43 @@ fn read_bounded_with(
                     Ok(n) => break n,
                 }
             };
+            if !notified {
+                notified = true;
+                after_first_read();
+            }
             if n > 0 {
                 return Err(over_bound(path));
             }
             break;
         }
-        let room = match buf.capacity() - len {
-            0 if len > limit / 2 => {
-                // SecureVec normally doubles its capacity. Cap the final growth at the read limit.
-                let mut grown = SecureVec::with_capacity(limit).map_err(overflow)?;
-                grown.extend(&buf).map_err(overflow)?;
-                buf = grown;
-                limit - len
+        if buf.capacity() == len && len > limit / 2 {
+            // Probe one byte before allocating and copying a full `limit`-sized block so streams
+            // ending right at a near-limit capacity boundary never trigger a ~16 MiB copy on EOF.
+            let mut probe = SecureVec::with_capacity(1).map_err(overflow)?;
+            let n = loop {
+                match probe
+                    .read_into(1, Tail::Wipe, |lent| r.read(lent))
+                    .map_err(overflow)?
+                {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(io(e)),
+                    Ok(n) => break n,
+                }
+            };
+            if !notified {
+                notified = true;
+                after_first_read();
             }
+            if n == 0 {
+                break;
+            }
+            let mut grown = SecureVec::with_capacity(limit).map_err(overflow)?;
+            grown.extend(&buf).map_err(overflow)?;
+            grown.extend(&probe).map_err(overflow)?;
+            buf = grown;
+            continue;
+        }
+        let room = match buf.capacity() - len {
             0 => GROW,
             available => available,
         }
