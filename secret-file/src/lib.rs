@@ -513,6 +513,7 @@ fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
         K::PermissionDenied => SecretErrorKind::Denied,
         K::Interrupted
         | K::TimedOut
+        | K::UnexpectedEof
         | K::WouldBlock
         | K::ResourceBusy
         | K::StaleNetworkFileHandle
