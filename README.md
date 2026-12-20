@@ -114,10 +114,12 @@ well-formed line. Refusals of the settings themselves (malformed or non-object s
   NUL byte, or carrying an extra key) is refused by core's binder against `D_REF_SCHEMA` before
   `resolve` runs; the plugin's direct `resolve` entry point does not itself require an absolute path.
   Every unexpected file type, size overrun or I/O failure (other than an interrupted read, which is
-  repeated) is refused. Concurrent in-place writes or truncation during a read are detected from
-  the opened handle's length and modification metadata and refused `UNAVAILABLE` so no mixed-version or
-  partial secret is returned; operators should rotate secret files via atomic rename replacement rather
-  than overwriting files in place. Nothing falls back to a default or a partial value.
+  repeated) is refused. Concurrent in-place writes or truncation during a read are detected on a
+  best-effort basis from the opened handle's length, modification metadata, and a second bounded
+  verification read, and refused `UNAVAILABLE`; because coarse filesystem timestamps or rapid
+  repeated writes can still race with in-place overwrites, operators must rotate secret files via
+  atomic rename replacement for snapshot-consistent updates. Nothing falls back to a default or a
+  partial value.
 - **No device or fifo side effects.** On Linux the path is pinned with `O_PATH`, which follows symlinks
   without running a device driver's open or blocking on a fifo. The pinned descriptor is checked to be a
   regular file. That exact object is then reopened for reading through `/proc/self/fd` with
