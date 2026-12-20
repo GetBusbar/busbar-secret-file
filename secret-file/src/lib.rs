@@ -352,11 +352,22 @@ fn read_regular_file(
     path: &str,
     after_first_read: impl FnMut(),
 ) -> SecretResult<SecureVec> {
+    read_regular_file_with_hooks(file, initial_md, path, after_first_read, || {})
+}
+
+fn read_regular_file_with_hooks(
+    file: &mut std::fs::File,
+    initial_md: &std::fs::Metadata,
+    path: &str,
+    after_first_read: impl FnMut(),
+    mut after_eof: impl FnMut(),
+) -> SecretResult<SecureVec> {
     let initial_len = initial_md.len();
     if initial_len > HARD_MAX_BYTES {
         return Err(over_bound(path));
     }
     let buf = read_bounded_with(file, initial_len, path, after_first_read)?;
+    after_eof();
     if initial_md.is_file() && (buf.len() as u64) < initial_len {
         return Err(SecretModuleError::new(
             SecretErrorKind::Unavailable,
