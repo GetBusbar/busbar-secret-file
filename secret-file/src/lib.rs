@@ -379,6 +379,21 @@ fn read_regular_file(
             ),
         ));
     }
+    if initial_md.is_file() {
+        use std::io::Seek as _;
+        file.seek(std::io::SeekFrom::Start(0))
+            .map_err(|e| io_refusal(path, &e))?;
+        let verify = read_bounded_with(file, buf.len() as u64, path, || {})?;
+        if verify.as_slice() != buf.as_slice() {
+            return Err(SecretModuleError::new(
+                SecretErrorKind::Unavailable,
+                format!(
+                    "secret file:{} modified during read; use atomic rename replacement for updates",
+                    Shown(path)
+                ),
+            ));
+        }
+    }
     Ok(buf)
 }
 
