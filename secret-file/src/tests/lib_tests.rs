@@ -37,6 +37,26 @@ impl TempDir {
         Self(dir)
     }
 
+    #[cfg(unix)]
+    fn new_short_for_socket() -> Self {
+        static CTR: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "bsf-{}-{}",
+            std::process::id(),
+            CTR.fetch_add(1, Ordering::SeqCst)
+        );
+        let candidate = std::env::temp_dir().join(&name);
+        let dir = if candidate.join("s").as_os_str().len() < 100 {
+            candidate
+        } else {
+            std::path::PathBuf::from("/tmp").join(&name)
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Self(dir)
+    }
+
     fn path(&self, name: &str) -> std::path::PathBuf {
         self.0.join(name)
     }
@@ -703,8 +723,13 @@ fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
 #[cfg(unix)]
 #[test]
 fn a_socket_is_refused_as_a_socket() {
-    let dir = TempDir::new("sock");
-    let sock = dir.path("sock");
+    let dir = TempDir::new_short_for_socket();
+    let sock = dir.path("s");
+    assert!(
+        sock.as_os_str().len() < 104,
+        "socket path {:?} must fit platform sun_path limit",
+        sock
+    );
     let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind the socket");
     let e = resolve(path(&sock));
     drop(listener);
@@ -1020,20 +1045,34 @@ fn concurrent_truncate_and_regrow_is_refused_as_unavailable() {
 
     let mut reader = std::fs::File::open(&p).unwrap();
     let initial_md = reader.metadata().unwrap();
-    let mut mutated = false;
-    let err = read_regular_file(&mut reader, &initial_md, p.to_str().unwrap(), || {
-        if !mutated {
-            mutated = true;
-            // Truncate so the reader observes premature EOF, then regrow to >= initial_len before
-            // post-read fstat runs.
-            writer.set_len(0).unwrap();
-            writer.seek(std::io::SeekFrom::Start(0)).unwrap();
-            writer.write_all(&vec![b'b'; 128 * 1024]).unwrap();
-            writer.flush().unwrap();
-        }
-    })
+    let writer = std::cell::RefCell::new(writer);
+    let mut truncated = false;
+    let mut regrown = false;
+    let err = read_regular_file_with_hooks(
+        &mut reader,
+        &initial_md,
+        p.to_str().unwrap(),
+        || {
+            if !truncated {
+                truncated = true;
+                // Truncate after the first chunk so the next read observes premature EOF.
+                writer.borrow_mut().set_len(0).unwrap();
+            }
+        },
+        || {
+            if !regrown {
+                regrown = true;
+                // Regrow to >= initial_len after premature EOF and before metadata validation.
+                let mut w = writer.borrow_mut();
+                w.seek(std::io::SeekFrom::Start(0)).unwrap();
+                w.write_all(&vec![b'b'; 128 * 1024]).unwrap();
+                w.flush().unwrap();
+            }
+        },
+    )
     .expect_err("truncate-then-regrow must fail closed as unavailable");
     assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
+    assert!(err.message.contains("truncated"), "{}", err.message);
 }
 
 #[test]
