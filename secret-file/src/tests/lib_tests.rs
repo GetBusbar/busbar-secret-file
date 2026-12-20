@@ -310,6 +310,7 @@ fn an_io_error_is_classified_config_or_transient_by_its_kind() {
     for kind in [
         ErrorKind::Interrupted,
         ErrorKind::TimedOut,
+        ErrorKind::UnexpectedEof,
         ErrorKind::WouldBlock,
         ErrorKind::ResourceBusy,
         ErrorKind::StaleNetworkFileHandle,
