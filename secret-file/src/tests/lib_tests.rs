@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `file` source's every fail-closed branch, with 1.5.5's texts (moved with the source from
-//! busbar's `plugin-loader/src/builtin_secret.rs`).
+//! Unit tests covering fail-closed branches of the `file` secret source.
 
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The instance settings as the door judges them (`validate`, `open`, `refresh`).
 fn instance_settings(bytes: &[u8]) -> Result<(), String> {
     crate::migrate::settle(bytes).map_err(|fail| {
         assert_eq!(fail.code(), busbar_plugin_sdk::fail::refused::R_CONFIG);
@@ -15,9 +13,7 @@ fn instance_settings(bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-/// An owned process-unique private 0700 temporary directory that removes itself and all
-/// contents on drop, so parallel tests stay isolated and non-Linux directory permission checks
-/// do not see a 01777 system temp directory or leak leftover directories.
+/// Process-unique 0700 temp directory cleaned up on drop so non-Linux parent checks pass.
 struct TempDir(std::path::PathBuf);
 
 impl TempDir {
@@ -74,12 +70,10 @@ fn path(p: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
     m
 }
 
-/// A reference's settings resolved to the file's bytes: the reference judged, then the file read.
 fn resolve(settings: serde_json::Map<String, serde_json::Value>) -> SecretResult<SecureVec> {
     resolve_path(&reference_path(settings)?)
 }
 
-/// A path as a refusal names it.
 fn shown(path: &str) -> String {
     Shown(path).to_string()
 }
@@ -100,8 +94,6 @@ fn a_file_resolves_byte_for_byte_untrimmed() {
     );
 }
 
-/// AS 1.5.5 (`crates/busbar/src/config/secret.rs` `resolve_builtin`): an EMPTY file is refused, and
-/// a whitespace-only one RESOLVES, its bytes untouched.
 #[test]
 fn an_empty_file_is_refused_and_a_blank_one_resolves_as_in_1_5_5() {
     let dir = TempDir::new("empty");
@@ -164,7 +156,6 @@ fn a_device_node_is_refused_and_never_read() {
     assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
 
-/// The refusal a file above the secret kind's answer bound reads as: the path, never the content.
 fn over_bound_text(p: &str) -> String {
     format!(
         "secret file:{p} cannot resolve: the file is larger than {HARD_MAX_BYTES} bytes, the most \
@@ -184,7 +175,6 @@ fn a_file_above_the_answer_bound_is_refused_naming_the_path() {
     assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
 
-/// NEGATIVE CONTROL for the bound: a file of exactly `HARD_MAX_BYTES` resolves whole.
 #[test]
 fn a_file_at_the_answer_bound_resolves_whole() {
     let dir = TempDir::new("at-bound");
@@ -198,8 +188,6 @@ fn a_file_at_the_answer_bound_resolves_whole() {
     assert!(got.iter().all(|&byte| byte == 0), "the file's bytes, whole");
 }
 
-/// The bound leaves room for the framing: a file at `HARD_MAX_BYTES` answers as one VALUE record
-/// that still fits the reply cap the plugin advertises (`max_out`).
 #[test]
 fn a_value_at_the_answer_bound_fits_the_advertised_reply_cap() {
     let framed = busbar_plugin_sdk::records::record_size(MAX_SECRET_LEN).expect("no overflow");
@@ -265,10 +253,6 @@ fn a_symlink_to_a_regular_file_still_resolves() {
     );
 }
 
-/// A reference names its file and nothing else: a missing or blank `path` is refused with the
-/// missing-path text, and any other setting (a typo, a key meant for another source, a key carrying
-/// newlines, named escaped) is refused naming it, ahead of a missing or blank path. Every refusal
-/// is INVALID.
 #[test]
 fn a_reference_other_than_one_path_is_refused_invalid() {
     fn extra(key: &str) -> String {
@@ -307,10 +291,6 @@ fn settings_that_are_not_an_object_are_invalid() {
     assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
 
-/// A PATH THE OPERATOR GOT WRONG IS A CONFIG ERROR, NOT AN OUTAGE (App. A B.2; the contract's
-/// `SecretErrorKind` taxonomy): a path through a regular file, a directory, an over-long or
-/// NUL-bearing name read as `Invalid`; only a transient I/O failure is `Unavailable`, and anything
-/// else defaults to the config kind.
 #[test]
 fn an_io_error_is_classified_config_or_transient_by_its_kind() {
     use std::io::{Error, ErrorKind};
@@ -369,8 +349,6 @@ fn an_io_error_is_classified_config_or_transient_by_its_kind() {
     );
 }
 
-/// A file whose reported length no allocation can hold (a sparse 8 TiB file) is refused at the
-/// answer bound, naming the path, before any buffer is sized from its length; it never aborts.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_length_no_allocation_can_hold_is_refused_not_an_abort() {
@@ -387,8 +365,7 @@ fn a_length_no_allocation_can_hold_is_refused_not_an_abort() {
 #[test]
 fn a_file_longer_than_its_stated_length_resolves_whole() {
     let long = "x".repeat(40 * 1024);
-    // The shell waits in its own `read` on a pipe this test holds open: it starts no process of its
-    // own, so killing it leaves none behind.
+    // Shell blocks reading a held pipe without spawning children, so killing it leaves no orphans.
     let argv = ["/bin/sh", "-c", "read wait", "sh", &long];
     let mut expected = Vec::new();
     for arg in argv {
@@ -425,8 +402,6 @@ fn a_file_longer_than_its_stated_length_resolves_whole() {
     assert_eq!(read.as_slice(), expected, "resolved byte for byte");
 }
 
-/// The refusal names the path ONCE (before `cannot resolve: `), not again in the cause (sibling
-/// review 2026-10-25).
 #[test]
 fn a_non_regular_file_refusal_names_the_path_once() {
     let dir = TempDir::new("dir-once");
@@ -442,8 +417,6 @@ fn a_non_regular_file_refusal_names_the_path_once() {
     );
 }
 
-/// The source takes no instance settings: none or an empty object opens it, and a setting is
-/// refused naming it.
 #[test]
 fn instance_settings_are_none_and_a_setting_is_refused_naming_it() {
     assert_eq!(instance_settings(b""), Ok(()));
@@ -468,7 +441,7 @@ fn instance_settings_are_none_and_a_setting_is_refused_naming_it() {
         instance_settings(b"{"),
         Err("settings: EOF while parsing an object at line 1 column 1".to_string())
     );
-    // codeaudit round 1: a setting key carrying control characters is named escaped, so the refusal stays one line.
+    // Control characters in setting keys are escaped so refusals stay single-line.
     assert_eq!(
         instance_settings(b"{\"a\\nb\\u001b\":1}"),
         Err(
@@ -479,8 +452,7 @@ fn instance_settings_are_none_and_a_setting_is_refused_naming_it() {
     );
 }
 
-/// Root opens anything, so a 0o000 path would not be denied. `libc::geteuid` is unsafe and this
-/// crate forbids unsafe, so read the effective uid off the owner of a file just created.
+/// Probes effective UID via file ownership because `libc::geteuid` is unsafe.
 #[cfg(unix)]
 fn running_as_root() -> bool {
     let dir = TempDir::new("euid-probe");
@@ -531,7 +503,6 @@ fn an_unreadable_regular_file_is_refused_as_denied() {
     );
 }
 
-/// A reader that is interrupted once before each chunk it yields, as an EINTR during `read(2)`.
 struct Interrupting {
     data: &'static [u8],
     interrupt_next: bool,
@@ -551,7 +522,6 @@ impl std::io::Read for Interrupting {
     }
 }
 
-/// An interrupted read is retried: the secret resolves whole, byte for byte.
 #[test]
 fn an_interrupted_read_is_retried_and_resolves_whole() {
     let mut r = Interrupting {
@@ -562,8 +532,6 @@ fn an_interrupted_read_is_retried_and_resolves_whole() {
     assert_eq!(got.as_slice(), b"interrupted-secret");
 }
 
-/// A reader yielding `left` copies of one byte, in whatever sizes it is asked for, then either the
-/// end or an I/O error.
 struct Repeat {
     left: usize,
     byte: u8,
@@ -586,8 +554,6 @@ impl std::io::Read for Repeat {
     }
 }
 
-/// The mid-read bound: a reader that reports length 0 is refused one byte past the limit,
-/// naming the path.
 #[test]
 fn a_reader_past_the_bound_mid_read_is_refused_naming_the_path() {
     let mut r = Repeat {
@@ -600,8 +566,6 @@ fn a_reader_past_the_bound_mid_read_is_refused_naming_the_path() {
     assert_eq!(e.kind, SecretErrorKind::Invalid);
 }
 
-/// NEGATIVE CONTROL for the mid-read bound: exactly the limit against a stated length of 0
-/// resolves whole.
 #[test]
 fn a_reader_at_the_bound_mid_read_resolves_whole() {
     let mut r = Repeat {
@@ -614,7 +578,6 @@ fn a_reader_at_the_bound_mid_read_resolves_whole() {
     assert!(got.iter().all(|&byte| byte == b'q'));
 }
 
-/// An I/O error after some bytes is refused with the io text, kind by [`io_refusal`].
 #[test]
 fn a_reader_failing_mid_read_is_refused_with_the_io_text() {
     let mut r = Repeat {
@@ -633,7 +596,6 @@ fn a_reader_failing_mid_read_is_refused_with_the_io_text() {
     );
 }
 
-/// A stated length smaller than the data forces the growth branch; every byte survives it.
 #[test]
 fn a_reader_longer_than_its_hint_grows_and_resolves_whole() {
     let data: Vec<u8> = (0..100_000_u32).map(|i| (i % 251) as u8).collect();
@@ -642,10 +604,6 @@ fn a_reader_longer_than_its_hint_grows_and_resolves_whole() {
     assert_eq!(got.as_slice(), data);
 }
 
-/// RED (codeaudit secret-file LOW): a fifo (or device node) the process may not open is refused as
-/// not a regular file (INVALID), as an openable one is, not DENIED "Permission denied"; the path's
-/// type is judged before the open, so the open (and any device driver's open) never happens.
-/// RED before the fix: it answered DENIED. As root the open succeeds and the answer is the same.
 #[cfg(unix)]
 #[test]
 fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
@@ -672,9 +630,6 @@ fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
     );
 }
 
-/// RED (codeaudit secret-file LOW): a path carrying control characters (a YAML block scalar's
-/// kept newline, a pasted CR or ESC) is named ESCAPED in every refusal, so the refusal stays one
-/// well-formed line and shows why the path did not match, as an unknown setting key already is.
 #[test]
 fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
     let dir = TempDir::new("ctl-missing");
@@ -719,8 +674,6 @@ fn a_path_with_control_characters_is_named_escaped_in_a_well_formed_refusal() {
     );
 }
 
-/// RED (codeaudit secret-file NIT): a unix socket is refused (INVALID, never opened) as what it
-/// is, not misnamed "a device node or fifo".
 #[cfg(unix)]
 #[test]
 fn a_socket_is_refused_as_a_socket() {
@@ -743,8 +696,6 @@ fn a_socket_is_refused_as_a_socket() {
     );
 }
 
-/// A non-blank path is opened exactly as written: a name with leading and trailing spaces names
-/// that file, never its trimmed spelling (the blank check trims; the open must not).
 #[test]
 fn a_non_blank_path_is_opened_untrimmed() {
     let dir = TempDir::new("untrimmed");
@@ -755,8 +706,6 @@ fn a_non_blank_path_is_opened_untrimmed() {
     assert_eq!(got.expect("resolves").as_slice(), b"spaced");
 }
 
-/// The map-free reading of a reference's raw settings answers exactly what the SDK's map then
-/// [`reference_path`] answer: the same path, or the same refusal kind and text, for every shape.
 #[test]
 fn the_borrowed_reference_reading_matches_the_map_reading_for_every_shape() {
     let corpus: &[&[u8]] = &[
@@ -809,8 +758,6 @@ fn the_borrowed_reference_reading_matches_the_map_reading_for_every_shape() {
     }
 }
 
-/// The plain `{"path":"P"}` is read without copying the path: it is borrowed from the settings
-/// bytes themselves.
 #[test]
 fn a_plain_reference_borrows_its_path_from_the_settings_bytes() {
     let bytes = br#"{"path":"/run/secrets/x"}"#;
@@ -823,7 +770,6 @@ fn a_plain_reference_borrows_its_path_from_the_settings_bytes() {
     }
 }
 
-/// An escaped path is decoded as an owned string. A plain path can borrow even with an escaped key.
 #[test]
 fn an_escaped_reference_answers_the_decoded_path() {
     assert!(matches!(
@@ -842,7 +788,6 @@ fn an_escaped_reference_answers_the_decoded_path() {
     ));
 }
 
-/// The one-buffer `shown` names every path exactly as the per-character build it replaced did.
 #[test]
 fn a_shown_path_matches_the_per_character_escape() {
     let per_char = |path: &str| -> String {

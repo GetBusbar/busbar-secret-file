@@ -1,20 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin's wire, byte for byte: the golden transcript (`wire_golden.txt`) of every crossing core makes into this
-//! image (describe, check, open, every resolve: a value, every refusal) was recorded from the image before its port
-//! to the typed interface, and the image must answer exactly it. A changed byte fails here with the transcript.
+//! Byte-for-byte wire transcript regression tests against `wire_golden.txt`.
 
-// The transcript is the dropped-in image's: the linked row also states D_RESOLVES_OFFLINE (`secret-file` `Secret::OFFLINE`),
-// so the golden holds only with `--features dropped-in` (CI tests `--all-features`).
+// Golden transcript matches the dropped-in image (without D_RESOLVES_OFFLINE).
 #![cfg(feature = "dropped-in")]
 
 mod golden;
 
-/// The path embedded in the recorded refusal messages.
 const DIR: &str = "/tmp/busbar-secret-file-golden";
 
-/// One reference per answer the source gives.
 const REFS: [&[u8]; 8] = [
     br#"{"path":"/tmp/busbar-secret-file-golden/value"}"#,
     br#"{"path":"/tmp/busbar-secret-file-golden/empty"}"#,

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The file secret source opens a path (`secret-file/src/lib.rs`), so its manifest must declare the
-//! need `filesystem` under `[package.metadata.busbar]` (CI rule S10): file access is allowed by the
-//! declared need, never by repository name. The cdylib crate next to it opens no path and declares none.
+//! Verifies `secret-file` declares the `filesystem` capability need in its manifest.
 
 fn needs_of(manifest: &str) -> Vec<&str> {
     let mut in_table = false;
