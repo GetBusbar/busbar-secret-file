@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The release image is built `-p busbar-secret-file-plugin --features dropped-in`: the feature must reach the
-//! logic crate, whose describe decides whether D_RESOLVES_OFFLINE is stated.
+//! Verifies `dropped-in` forwards to `busbar-secret-file/dropped-in` for offline-flag gating.
 
 #[test]
 fn the_dropped_in_feature_reaches_the_logic_crate() {

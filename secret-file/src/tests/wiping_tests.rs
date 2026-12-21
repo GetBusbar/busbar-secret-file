@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The bounded reader's allocation behavior: no read is lent more than `READ_MAX` bytes, and growth near the
-//! read limit caps the allocation. The freed-block wipe checks (an allocator that scans every freed block for a
-//! canary) need the SDK test host's `Watch`, which is not available to a plugin without a busbar dev-dependency;
-//! they are listed for owner decision in the conversion inventory (the repository's conversion inventory, items marked c).
+//! Tests for bounded read-loan sizing and near-limit allocation caps.
 
 use super::*;
 
 const CANARY: &[u8] = b"CANARY-FILE-VALUE-7a2c";
 
-/// A reader yielding `left` bytes of the canary, repeated, then the end.
 struct Canary {
     at: usize,
     left: usize,
@@ -37,9 +33,6 @@ impl std::io::Read for Canary {
     }
 }
 
-/// No read is lent more than `READ_MAX` bytes, however large the stated length: each read wipes the
-/// part of its loan it did not fill, so a short-reading filesystem must not re-zero the whole buffer
-/// per read.
 #[test]
 fn no_read_is_lent_more_than_the_read_cap() {
     struct Widest<R> {

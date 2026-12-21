@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The schemas this plugin declares (describe's D_SCHEMA and D_REF_SCHEMA), held against what the code does: the
-//! instance schema and `settle` give one verdict, and the reference schema is the 1.5.x `check` rules
-//! (C-SECRET-REF's plugin arm, IF §8.2: the same corpus, the same verdict through core's binder).
+//! Verifies `INSTANCE_SCHEMA` and `REF_SCHEMA` match runtime parsing and validation.
 
 use crate::door::{INSTANCE_SCHEMA, REF_SCHEMA};
 
@@ -34,7 +32,6 @@ fn the_instance_schema_and_the_settings_check_give_one_verdict() {
     assert!(crate::migrate::settle(b"").is_ok(), "no settings at all");
 }
 
-/// The reference corpus: what a reference may say, and the verdict `--validate` must give it.
 #[test]
 fn the_reference_schema_accepts_and_refuses_the_check_corpus() {
     let validator = validator(REF_SCHEMA);
@@ -57,7 +54,6 @@ fn the_reference_schema_accepts_and_refuses_the_check_corpus() {
         let value: serde_json::Value = serde_json::from_str(text).expect("case JSON");
         assert_eq!(validator.is_valid(&value), accepted, "schema: {text}");
         if accepted {
-            // Whatever the schema lets through, `resolve` reads as the path it names.
             let path = crate::reference(text.as_bytes()).expect("a valid reference reads");
             assert_eq!(path, value["path"].as_str().expect("a string path"));
         }

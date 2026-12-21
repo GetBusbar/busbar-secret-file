@@ -1,19 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `file` secret source as a droppable `kind: secret` plugin: the logic crate's header
-//! (`busbar_secret_file::PLUGIN`) re-exported and exported as this image's ONE symbol, `busbar_plugin`
-//! (`export!`). The logic crate forbids `unsafe` and exports no C symbol, so a build that links it
-//! carries no symbol.
+//! Droppable cdylib wrapper exporting `busbar_secret_file::PLUGIN` as `busbar_plugin`.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
 pub use busbar_secret_file::PLUGIN;
 
-// The exported header, behind `dropped-in` (the cdylib image only): a build that links this crate as a row
-// registers `&PLUGIN` and carries no symbol (compiled in = dropped in, one table). `export!` is busbar-ffi's
-// one macro; its single `#[unsafe(no_mangle)]` is the reviewed exemption (UNSAFE-MIN section 4.2), expanded
-// from the SDK's macro, so this crate writes no `unsafe` and forbids it.
+// Export `busbar_plugin` only for cdylib builds; linked builds register `&PLUGIN` directly.
+// `export!` expands `#[unsafe(no_mangle)]` inside the SDK macro, keeping this crate unsafe-free.
 #[cfg(feature = "dropped-in")]
 busbar_plugin_sdk::export!(busbar_secret_file::PLUGIN);
