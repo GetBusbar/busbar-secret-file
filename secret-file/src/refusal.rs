@@ -1,26 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The refusal a read gives, in this plugin's own terms; each maps to one SDK [`Fail`] at the edge
-//! (`door`).
+//! Internal refusal error types mapped to SDK [`Fail`] at the plugin boundary.
 
 use busbar_plugin_sdk::fail::{failed, refused, Fail};
 
-/// What a read refused as. The code core sees is [`Fail`]'s; core alone decides whether to retry.
+/// Classification of secret read failures mapped to SDK [`Fail`] codes.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SecretErrorKind {
-    /// The file does not exist: REFUSED R_NOT_FOUND.
     NotFound,
-    /// The OS refused this process the file: REFUSED R_DENIED.
     Denied,
-    /// The reference or the path names something a secret cannot be (a directory, an empty file, a
-    /// file over the bound, a malformed reference): REFUSED R_INVALID.
     Invalid,
-    /// A transient I/O failure: FAILED F_UNAVAILABLE.
     Unavailable,
 }
 
-/// A refusal: its kind and a text naming the path, never the content.
+/// Failure kind and path-scoped diagnostic message (never includes secret content).
 #[derive(Debug)]
 pub(crate) struct SecretModuleError {
     pub(crate) kind: SecretErrorKind,

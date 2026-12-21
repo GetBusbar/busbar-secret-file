@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE `file` SECRET SOURCE for busbar's `kind: secret` plugin family, on the MIN-3 SDK (`busbar-plugin-sdk`).
-//! This crate is the LOGIC and its header ([`PLUGIN`], from `plugin!`); the dropped-in `cdylib` is the sibling
-//! `busbar-secret-file-plugin` crate, which exports the same header as `busbar_plugin` (`export!`).
+//! Local-file backend for busbar's `kind: secret` plugin family.
+//! Exports [`PLUGIN`] for static registration; the sibling cdylib crate re-exports it as `busbar_plugin`.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
@@ -35,26 +34,20 @@ pub(crate) use refusal::{SecretErrorKind, SecretModuleError, SecretResult};
 )]
 mod door;
 
-/// The word config names this source by: its module alias and its reference sugar
-/// (`{ file: X }`), spelled here, never by the contract.
+/// Module alias and reference sugar keyword (`{ file: X }`).
 pub(crate) const WORD: &str = "file";
 
-/// The settings key the sugar's value lands under (`{ file: X }` → `settings.path`).
+/// Reference settings key populated by sugar (`{ file: X }` -> `settings.path`).
 pub(crate) const KEY: &str = "path";
 
-/// The SDK's reply cap, also advertised to the host.
 const MAX_REPLY_BYTES: u64 = 16 << 20;
 
-/// The file body limit leaves room for record framing. An oversized file gets a refusal naming its path.
+/// File body limit reserving headroom for wire record framing.
 const HARD_MAX_BYTES: u64 = MAX_REPLY_BYTES - 64;
 
-/// [`HARD_MAX_BYTES`] as a length.
 const MAX_SECRET_LEN: usize = HARD_MAX_BYTES as usize;
 
-/// `path` as a refusal names it: control characters (a kept newline, a CR, an ESC) escaped, so
-/// the refusal stays one well-formed line; any other path reads exactly as written. Written
-/// straight into the refusal's own text (runs of plain characters as whole slices), never through
-/// an intermediate `String`.
+/// Formats a path with control and line-separator characters escaped so refusals stay single-line.
 struct Shown<'a>(&'a str);
 
 impl std::fmt::Display for Shown<'_> {
@@ -71,7 +64,6 @@ impl std::fmt::Display for Shown<'_> {
     }
 }
 
-/// The refusal a file above [`MAX_SECRET_LEN`] reads as: the path and the bound, never the content.
 fn over_bound(path: &str) -> SecretModuleError {
     let path = Shown(path);
     SecretModuleError::invalid(format!(
@@ -80,7 +72,6 @@ fn over_bound(path: &str) -> SecretModuleError {
     ))
 }
 
-/// The refusal of a path that is not a regular file: INVALID, naming the path once.
 fn not_regular(path: &str, md: &std::fs::Metadata) -> SecretModuleError {
     let file_type = md.file_type();
     #[cfg(unix)]
@@ -101,9 +92,8 @@ fn not_regular(path: &str, md: &std::fs::Metadata) -> SecretModuleError {
     ))
 }
 
-/// Map a failure reopening an already-pinned `O_PATH` descriptor through `/proc/self/fd`:
-/// `NotFound` / `NotADirectory` means procfs is unavailable in this environment (not that the
-/// secret file itself is missing), so report the missing `/proc/self/fd` prerequisite explicitly.
+/// Maps `/proc/self/fd` reopen failures: `NotFound`/`NotADirectory` means procfs is missing,
+/// not that the secret file is absent.
 #[cfg(any(test, target_os = "linux"))]
 fn procfs_reopen_error(path: &str, e: &std::io::Error) -> SecretModuleError {
     if matches!(
@@ -123,10 +113,8 @@ fn procfs_reopen_error(path: &str, e: &std::io::Error) -> SecretModuleError {
     }
 }
 
-/// Pin `path` with `O_PATH` (following symlinks without running a device open or blocking on a
-/// FIFO), check that the pinned descriptor is a regular file, then reopen that exact pinned object
-/// through `proc_fd_dir` (`/proc/self/fd` in production). `after_pin` runs between pinning and
-/// reopening for race tests.
+/// Pins `path` with `O_PATH`, verifies it is a regular file, and reopens via `proc_fd_dir`
+/// (`/proc/self/fd`) to prevent device/FIFO opens and path-swap TOCTOU races.
 // busbar:request-path
 #[cfg_attr(
     not(test),
@@ -218,13 +206,8 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
     proc_fd::open_regular_with_proc_dir(path, "/proc/self/fd", || {})
 }
 
-/// On non-Linux Unix, the kernel provides no safe descriptor-pinned reopen without `unsafe`.
-/// Refuse any path whose immediate parent is group- or world-writable or whose ancestor chain
-/// contains a non-sticky group- or world-writable directory (including a symlink target's
-/// directory chain), and open the canonicalized final path with `O_NOFOLLOW` so a last-component
-/// symlink swap is refused. (Because this crate enforces `#![forbid(unsafe_code)]`, callers with
-/// distinct same-host UIDs on non-Linux systems still rely on directory permissions rather than
-/// `geteuid()` checks.)
+/// Rejects paths whose parent is group/world-writable or whose ancestor chain has a non-sticky
+/// group/world-writable dir; non-Linux lacks safe `O_PATH` reopen under `forbid(unsafe_code)`.
 #[cfg(all(unix, any(test, not(target_os = "linux"))))]
 fn ensure_trusted_parent_dirs(path: &str) -> SecretResult<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
@@ -333,14 +316,8 @@ impl FileStamp {
     }
 }
 
-/// Read `path` whole (like `std::fs::read`), once the OPENED handle is a regular
-/// file (its `fstat`, not whatever the path named before the open). On Linux, `open_regular`
-/// pins the target with `O_PATH` and reopens via `/proc/self/fd`, closing the TOCTOU window so
-/// no device driver sees an open and an unopenable non-regular path reads as what it is rather
-/// than DENIED. On non-Linux Unix and non-Unix, no descriptor-pinned reopen is available, so
-/// `open_regular` performs a metadata precheck (plus parent-directory trust checks on non-Linux
-/// Unix) and re-checks the opened handle via `fstat` before reading; a concurrent pathname
-/// replacement between precheck and open can still open the replacement before rejection.
+/// Reads `path` only after verifying via `fstat` that the opened handle is a regular file.
+/// Linux pins via `O_PATH` + `/proc/self/fd`; other platforms precheck metadata and re-check `fstat`.
 fn read_file(path: &str) -> SecretResult<SecureVec> {
     let (mut file, md) = open_regular(path)?;
     read_regular_file(&mut file, &md, path, || {})
@@ -408,20 +385,14 @@ fn read_regular_file_with_hooks(
     Ok(buf)
 }
 
-/// The least a buffer grows by once a reader outruns the length it stated.
 const GROW: usize = 8192;
 
-/// The most one read is lent. Each read wipes the part of its loan it did not fill, so a reader that
-/// returns short reads (FUSE, 9p) would otherwise re-zero the whole rest of a large buffer per read.
+/// Max bytes lent per read; each read wipes its unfilled tail, so uncapped loans would re-zero
+/// the rest of a large buffer on short reads (e.g. FUSE, 9p).
 const READ_MAX: usize = 1 << 16;
 
-/// The bounded, wiped read loop of [`read_file`], over any reader: `hint` is the length the opened
-/// handle stated. It sizes the ONE buffer the bytes are read straight into, plus the byte the
-/// end-of-file read lands in; a reader may yield more or fewer bytes than it. Each read is lent at
-/// most [`READ_MAX`] bytes of that buffer, never a separate chunk: a file that keeps its stated length
-/// is read into exactly one zeroizing allocation and copied nowhere. A reader that outruns it moves
-/// its live bytes into a fresh, larger block and wipes the old one whole, so no generation of the
-/// buffer is freed holding file bytes.
+/// Reads up to `MAX_SECRET_LEN` into a single wiping [`SecureVec`] without copying unless the
+/// reader outruns `hint`, in which case old buffers are wiped on drop.
 #[cfg(test)]
 fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResult<SecureVec> {
     read_bounded_with(r, hint, path, || {})
@@ -437,7 +408,7 @@ fn read_bounded_with(
     let overflow = |_| io(std::io::ErrorKind::OutOfMemory.into());
     let limit = MAX_SECRET_LEN + 1;
 
-    // Include an extra byte to detect when the file runs past its stated length or the limit.
+    // Extra byte detects streams exceeding their stated length or the limit.
     let first = usize::try_from(hint)
         .unwrap_or(MAX_SECRET_LEN)
         .saturating_add(1)
@@ -447,8 +418,7 @@ fn read_bounded_with(
     loop {
         let len = buf.len();
         if len == MAX_SECRET_LEN {
-            // Probe for trailing bytes using a one-byte wiping buffer rather than allocating and
-            // copying another 16 MiB block solely for the overflow check.
+            // Probe for trailing bytes in a 1-byte wiping buffer instead of copying ~16 MiB.
             let mut probe = SecureVec::with_capacity(1).map_err(overflow)?;
             let n = loop {
                 match probe
@@ -469,8 +439,7 @@ fn read_bounded_with(
             break;
         }
         if buf.capacity() == len && len > limit / 2 {
-            // Probe one byte before allocating and copying a full `limit`-sized block so streams
-            // ending right at a near-limit capacity boundary never trigger a ~16 MiB copy on EOF.
+            // Probe 1 byte at near-limit capacity boundaries to avoid a ~16 MiB copy on EOF.
             let mut probe = SecureVec::with_capacity(1).map_err(overflow)?;
             let n = loop {
                 match probe
@@ -523,7 +492,6 @@ fn read_bounded_with(
     Ok(buf)
 }
 
-/// The refusal an I/O error reads as: its code, and a text naming the path and the cause.
 fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
     use std::io::ErrorKind as K;
     #[cfg(unix)]
@@ -557,14 +525,7 @@ fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
     SecretModuleError::new(kind, format!("secret file:{path} cannot resolve: {e}"))
 }
 
-/// The path a reference's raw settings bytes name.
-///
-/// The shape core's binder lets through, `{"path":"P"}`, is read without building a settings map.
-/// Unescaped paths are borrowed from the request. Other shapes are read by [`settings_of`] and
-/// [`reference_path`] for the existing validation and refusal text.
-///
-/// # Errors
-/// As [`settings_of`] and [`reference_path`].
+/// Extracts `settings.path`, borrowing unescaped `{"path":"..."}` inputs without building a map.
 pub(crate) fn reference(bytes: &[u8]) -> SecretResult<Cow<'_, str>> {
     match sole_path(bytes) {
         Some(path) if !path.trim_start().is_empty() => Ok(path),
@@ -573,9 +534,7 @@ pub(crate) fn reference(bytes: &[u8]) -> SecretResult<Cow<'_, str>> {
     }
 }
 
-/// `bytes` as one JSON object whose every member is `"path"` with a string value. Returns the
-/// last value, as serde_json's map would, borrowing it when it needs no escape decoding.
-/// `None` for any other input.
+/// Fast-path parser for objects containing only `"path"` string entries (last value wins).
 fn sole_path(bytes: &[u8]) -> Option<Cow<'_, str>> {
     use serde::de::{Deserializer as _, Error as _, MapAccess, Visitor};
 
@@ -607,11 +566,7 @@ fn sole_path(bytes: &[u8]) -> Option<Cow<'_, str>> {
     Some(path)
 }
 
-/// A settings object read as JSON: no bytes at all are no settings, and anything that is not an object is
-/// INVALID (the text says why).
-///
-/// # Errors
-/// Malformed JSON, or a JSON value that is not an object.
+/// Parses raw settings JSON; empty input yields an empty map and non-objects are refused.
 pub(crate) fn settings_of(
     bytes: &[u8],
 ) -> SecretResult<serde_json::Map<String, serde_json::Value>> {
@@ -627,7 +582,6 @@ pub(crate) fn settings_of(
     }
 }
 
-/// The refusal of a reference with no (or a blank, or a non-string) `settings.path`.
 fn missing_path() -> SecretModuleError {
     SecretModuleError::invalid(
         "secret module 'file' requires settings.path naming the file \
@@ -651,7 +605,7 @@ fn reference_path(
     }
 }
 
-/// Read the file `path` names, refusing an empty one (the resolve after the reference is judged).
+/// Reads `path` and refuses empty files (fail-closed).
 pub(crate) fn resolve_path(path: &str) -> SecretResult<SecureVec> {
     match read_file(path) {
         Ok(bytes) if bytes.is_empty() => Err(SecretModuleError::invalid(format!(
@@ -676,6 +630,5 @@ mod wiping_tests;
 #[path = "tests/schema_tests.rs"]
 mod schema_tests;
 
-/// The plugin header: the kind trait, its describe and the stamp (`plugin!`), which the linked build registers
-/// and the dropped-in cdylib exports.
+/// Plugin descriptor registered statically or exported by the cdylib wrapper.
 pub use door::PLUGIN;
