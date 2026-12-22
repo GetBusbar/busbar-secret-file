@@ -207,3 +207,39 @@ fn raw_identifier_does_not_swallow_following_sdk_path() {
     let found = scan("let r#type = 1;\nbusbar_plugin_sdk::secret::tag::VALUE;\n");
     assert_eq!(found.len(), 1, "expected SDK path after r#type: {found:?}");
 }
+
+#[test]
+fn imports_that_hide_a_wire_path_are_reported() {
+    for src in [
+        "use busbar_plugin_sdk as sdk;\nsdk::wire::X;",
+        "extern crate busbar_plugin_sdk as sdk;",
+        "use busbar_plugin_sdk::{self as sdk};",
+        "use busbar_plugin_sdk::*;",
+        "use busbar_plugin_sdk::host;\nhost::HostFns;",
+        "use busbar_plugin_sdk::secret as s;\ns::tag::VALUE;",
+        "use busbar_plugin_sdk::secret::*;",
+        "use busbar_plugin_sdk::{fail::Fail, secret::{self}};",
+    ] {
+        assert!(!scan(src).is_empty(), "not reported: {src}");
+    }
+}
+
+#[test]
+fn raw_string_ending_in_backslash_does_not_swallow_following_sdk_path() {
+    for prefix in ["r", "br", "cr"] {
+        let src = format!(
+            "let p = {prefix}\"C:\\\";\nbusbar_plugin_sdk::secret::tag::VALUE;\nlet q = \"x\";\n"
+        );
+        assert_eq!(
+            scan(&src),
+            [(2, "busbar_plugin_sdk::secret::tag".to_owned())],
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn escaped_newline_in_a_string_is_counted() {
+    let found = scan("let s = \"a\\\n b\";\nbusbar_plugin_sdk::secret::tag::VALUE;\n");
+    assert_eq!(found, [(3, "busbar_plugin_sdk::secret::tag".to_owned())]);
+}
