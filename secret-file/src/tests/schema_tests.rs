@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Verifies `INSTANCE_SCHEMA` and `REF_SCHEMA` match runtime parsing and validation.
+//! Verifies `INSTANCE_SCHEMA` gives the verdict of `settle`, and pins where `REF_SCHEMA` is
+//! deliberately stricter than the runtime reference parser (relative and NUL-bearing paths).
 
 use crate::door::{INSTANCE_SCHEMA, REF_SCHEMA};
 
@@ -35,25 +36,33 @@ fn the_instance_schema_and_the_settings_check_give_one_verdict() {
 #[test]
 fn the_reference_schema_accepts_and_refuses_the_check_corpus() {
     let validator = validator(REF_SCHEMA);
-    let cases: &[(&str, bool)] = &[
-        (r#"{"path":"/run/secrets/x"}"#, true),
-        (r#"{"path":"/"}"#, true),
-        (r#"{"path":"/dir with space/ key "}"#, true),
-        (r#"{"path":"relative"}"#, false),
-        (r#"{"path":""}"#, false),
-        (r#"{"path":"  "}"#, false),
-        (r#"{"path":"/a\u0000b"}"#, false),
-        (r#"{}"#, false),
-        (r#"{"path":"/x","key":"y"}"#, false),
-        (r#"{"paht":"/x"}"#, false),
-        (r#"{"path":5}"#, false),
-        (r#"{"path":null}"#, false),
-        (r#"[]"#, false),
+    // (text, schema accepts, runtime parser accepts). The two shapes only the runtime accepts are
+    // the README's Security section: core's binder enforces D_REF_SCHEMA, direct `resolve` does not
+    // require an absolute path, and a NUL path then fails at open.
+    let cases: &[(&str, bool, bool)] = &[
+        (r#"{"path":"/run/secrets/x"}"#, true, true),
+        (r#"{"path":"/"}"#, true, true),
+        (r#"{"path":"/dir with space/ key "}"#, true, true),
+        (r#"{"path":"relative"}"#, false, true),
+        (r#"{"path":""}"#, false, false),
+        (r#"{"path":"  "}"#, false, false),
+        (r#"{"path":"/a\u0000b"}"#, false, true),
+        (r#"{}"#, false, false),
+        (r#"{"path":"/x","key":"y"}"#, false, false),
+        (r#"{"paht":"/x"}"#, false, false),
+        (r#"{"path":5}"#, false, false),
+        (r#"{"path":null}"#, false, false),
+        (r#"[]"#, false, false),
     ];
-    for &(text, accepted) in cases {
+    for &(text, schema_accepts, runtime_accepts) in cases {
         let value: serde_json::Value = serde_json::from_str(text).expect("case JSON");
-        assert_eq!(validator.is_valid(&value), accepted, "schema: {text}");
-        if accepted {
+        assert_eq!(validator.is_valid(&value), schema_accepts, "schema: {text}");
+        assert_eq!(
+            crate::reference(text.as_bytes()).is_ok(),
+            runtime_accepts,
+            "reference: {text}"
+        );
+        if schema_accepts {
             let path = crate::reference(text.as_bytes()).expect("a valid reference reads");
             assert_eq!(path, value["path"].as_str().expect("a string path"));
         }

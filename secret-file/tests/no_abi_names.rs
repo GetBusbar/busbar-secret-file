@@ -32,34 +32,54 @@ enum Tok {
     Open,
     Close,
     Comma,
+    Semi,
 }
 
 fn scan(src: &str) -> Vec<(usize, String)> {
     let toks = tokens(src);
     let mut found = Vec::new();
-    for i in 0..toks.len() {
-        if toks[i].1 == Tok::Word(ROOT.into()) && toks.get(i + 1).is_some_and(|t| t.1 == Tok::Path)
-        {
-            walk_tree(&toks, i + 2, &mut vec![ROOT.to_owned()], &mut found);
+    let mut in_use = false;
+    for (i, (line, tok)) in toks.iter().enumerate() {
+        match tok {
+            Tok::Semi => in_use = false,
+            Tok::Word(word) if word == "use" => in_use = true,
+            Tok::Word(word) if word == ROOT => {
+                if is_as(&toks, i + 1) {
+                    found.push((*line, format!("{ROOT} as")));
+                } else if toks.get(i + 1).is_some_and(|t| t.1 == Tok::Path) {
+                    let mut prefix = vec![ROOT.to_owned()];
+                    walk_tree(&toks, i + 2, in_use, &mut prefix, &mut found);
+                }
+            }
+            _ => {}
         }
     }
     found
 }
 
+fn is_as(toks: &[(usize, Tok)], at: usize) -> bool {
+    matches!(toks.get(at), Some((_, Tok::Word(word))) if word == "as")
+}
+
 fn walk_tree(
     toks: &[(usize, Tok)],
     at: usize,
+    in_use: bool,
     prefix: &mut Vec<String>,
     found: &mut Vec<(usize, String)>,
 ) -> usize {
     match toks.get(at) {
         Some((line, Tok::Word(seg))) => {
             prefix.push(seg.clone());
-            if banned(&prefix[1..]) {
+            let more = toks.get(at + 1).is_some_and(|t| t.1 == Tok::Path);
+            let renamed = is_as(toks, at + 1);
+            if banned(&prefix[1..]) || (in_use && !more && hides_wire(&prefix[1..], renamed)) {
                 found.push((*line, prefix.join("::")));
             }
-            let end = if toks.get(at + 1).is_some_and(|t| t.1 == Tok::Path) {
-                walk_tree(toks, at + 2, prefix, found)
+            let end = if more {
+                walk_tree(toks, at + 2, in_use, prefix, found)
+            } else if renamed {
+                at + 3
             } else {
                 at + 1
             };
@@ -73,7 +93,7 @@ fn walk_tree(
                     Tok::Close => return i + 1,
                     Tok::Comma => i += 1,
                     _ => {
-                        let next = walk_tree(toks, i, prefix, found);
+                        let next = walk_tree(toks, i, in_use, prefix, found);
                         i = next.max(i + 1);
                     }
                 }
@@ -92,6 +112,23 @@ fn banned(path: &[String]) -> bool {
     }
 }
 
+/// Whether importing `path` lets later code reach a `PAIRS` item without naming the SDK root.
+fn hides_wire(path: &[String], renamed: bool) -> bool {
+    match path {
+        [leaf] => match leaf.as_str() {
+            "*" => true,
+            "self" => renamed,
+            module => is_pair_parent(module),
+        },
+        [module, leaf] => is_pair_parent(module) && matches!(leaf.as_str(), "*" | "self"),
+        _ => false,
+    }
+}
+
+fn is_pair_parent(module: &str) -> bool {
+    PAIRS.iter().any(|(parent, _)| *parent == module)
+}
+
 fn tokens(src: &str) -> Vec<(usize, Tok)> {
     let mut out = Vec::new();
     let (mut line, mut chars) = (1, src.chars().peekable());
@@ -101,7 +138,7 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
             ('\n', _, _) => line += 1,
             ('/', Some('/'), _) => skip_to(&mut chars, &mut line, "\n"),
             ('/', Some('*'), _) => skip_to(&mut chars, &mut line, "*/"),
-            ('"', _, _) => skip_string(&mut chars, &mut line, 0),
+            ('"', _, _) => skip_string(&mut chars, &mut line, None),
             ('\'', Some('\\'), _) => skip_to(&mut chars, &mut line, "'"),
             ('\'', Some(_), Some('\'')) => {
                 chars.nth(1);
@@ -113,12 +150,16 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
             ('{', _, _) => out.push((line, Tok::Open)),
             ('}', _, _) => out.push((line, Tok::Close)),
             (',', _, _) => out.push((line, Tok::Comma)),
+            (';', _, _) => out.push((line, Tok::Semi)),
+            ('*', _, _) => out.push((line, Tok::Word("*".into()))),
             (c, _, _) if c.is_alphabetic() || c == '_' => {
                 let mut word = String::from(c);
                 while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
                     word.push(c);
                 }
-                if matches!(word.as_str(), "r" | "br") && matches!(chars.peek(), Some('#' | '"')) {
+                if matches!(word.as_str(), "r" | "br" | "cr")
+                    && matches!(chars.peek(), Some('#' | '"'))
+                {
                     let mut look_raw = chars.clone();
                     let mut hashes = 0;
                     while look_raw.next_if_eq(&'#').is_some() {
@@ -126,7 +167,7 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                     }
                     if look_raw.next() == Some('"') {
                         chars = look_raw;
-                        skip_string(&mut chars, &mut line, hashes);
+                        skip_string(&mut chars, &mut line, Some(hashes));
                         continue;
                     }
                 }
@@ -153,11 +194,15 @@ fn skip_to(chars: &mut Chars<'_>, line: &mut usize, end: &str) {
     }
 }
 
-fn skip_string(chars: &mut Chars<'_>, line: &mut usize, hashes: usize) {
+/// Skips a string body: `None` is a normal string (backslash escapes), `Some(n)` a raw string closed by n hashes.
+fn skip_string(chars: &mut Chars<'_>, line: &mut usize, raw_hashes: Option<usize>) {
+    let hashes = raw_hashes.unwrap_or(0);
     while let Some(c) = chars.next() {
         match c {
-            '\\' if hashes == 0 => {
-                chars.next();
+            '\\' if raw_hashes.is_none() => {
+                if chars.next() == Some('\n') {
+                    *line += 1;
+                }
             }
             '\n' => *line += 1,
             '"' if (0..hashes).all(|_| chars.next_if_eq(&'#').is_some()) => return,
@@ -206,4 +251,60 @@ fn the_source_names_no_sdk_wire_path() {
 fn raw_identifier_does_not_swallow_following_sdk_path() {
     let found = scan("let r#type = 1;\nbusbar_plugin_sdk::secret::tag::VALUE;\n");
     assert_eq!(found.len(), 1, "expected SDK path after r#type: {found:?}");
+}
+
+#[test]
+fn imports_that_hide_a_wire_path_are_reported() {
+    for src in [
+        "use busbar_plugin_sdk as sdk;\nsdk::wire::X;",
+        "extern crate busbar_plugin_sdk as sdk;",
+        "use busbar_plugin_sdk::{self as sdk};",
+        "use busbar_plugin_sdk::*;",
+        "use busbar_plugin_sdk::host;\nhost::HostFns;",
+        "use busbar_plugin_sdk::secret as s;\ns::tag::VALUE;",
+        "use busbar_plugin_sdk::secret::*;",
+        "use busbar_plugin_sdk::{fail::Fail, secret::{self}};",
+    ] {
+        assert!(!scan(src).is_empty(), "not reported: {src}");
+    }
+}
+
+#[test]
+fn typed_imports_and_the_export_macro_are_not_reported() {
+    for src in [
+        "busbar_plugin_sdk::export!(busbar_secret_file::PLUGIN);",
+        "use busbar_plugin_sdk::fail::Fail;\nbusbar_plugin_sdk::export!(busbar_secret_file::PLUGIN);",
+        "use busbar_plugin_sdk::typed::secret::{Role, Secret};",
+        "use busbar_plugin_sdk::typed::{self, secret};",
+        "use busbar_plugin_sdk::{typed as host, fail};",
+    ] {
+        let found = scan(src);
+        assert!(found.is_empty(), "reported: {src}: {found:?}");
+    }
+}
+
+#[test]
+fn raw_string_ending_in_backslash_does_not_swallow_following_sdk_path() {
+    for prefix in ["r", "br", "cr"] {
+        let src = format!(
+            "let p = {prefix}\"C:\\\";\nbusbar_plugin_sdk::secret::tag::VALUE;\nlet q = \"x\";\n"
+        );
+        assert_eq!(
+            scan(&src),
+            [(2, "busbar_plugin_sdk::secret::tag".to_owned())],
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn escaped_quote_does_not_end_a_normal_string() {
+    let found = scan("let s = \"a\\\"; busbar_plugin_sdk::secret::tag::VALUE;\";\n");
+    assert!(found.is_empty(), "a path inside a string: {found:?}");
+}
+
+#[test]
+fn escaped_newline_in_a_string_is_counted() {
+    let found = scan("let s = \"a\\\n b\";\nbusbar_plugin_sdk::secret::tag::VALUE;\n");
+    assert_eq!(found, [(3, "busbar_plugin_sdk::secret::tag".to_owned())]);
 }
