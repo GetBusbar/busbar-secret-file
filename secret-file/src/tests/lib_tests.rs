@@ -6,6 +6,10 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(unix)]
+#[path = "unprivileged.rs"]
+mod unprivileged;
+
 fn instance_settings(bytes: &[u8]) -> Result<(), String> {
     crate::migrate::settle(bytes).map_err(|fail| {
         assert_eq!(fail.code(), busbar_plugin_sdk::fail::refused::R_CONFIG);
@@ -452,15 +456,6 @@ fn instance_settings_are_none_and_a_setting_is_refused_naming_it() {
     );
 }
 
-/// Probes effective UID via file ownership because `libc::geteuid` is unsafe.
-#[cfg(unix)]
-fn running_as_root() -> bool {
-    let dir = TempDir::new("euid-probe");
-    let probe = dir.path("probe");
-    std::fs::write(&probe, b"x").unwrap();
-    std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&probe).unwrap()) == 0
-}
-
 #[cfg(unix)]
 #[test]
 fn an_unopenable_directory_is_refused_as_a_directory() {
@@ -485,12 +480,15 @@ fn an_unopenable_directory_is_refused_as_a_directory() {
 #[test]
 fn an_unreadable_regular_file_is_refused_as_denied() {
     use std::os::unix::fs::PermissionsExt;
-    if running_as_root() {
-        return;
-    }
     let dir = TempDir::new("file-denied");
     let f = dir.path("secret");
     std::fs::write(&f, b"s3cret").unwrap();
+    if unprivileged::reran_without_root(
+        &f,
+        "tests::an_unreadable_regular_file_is_refused_as_denied",
+    ) {
+        return;
+    }
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
     let denied = std::fs::File::open(&f).expect_err("0o000 is unreadable");
     let e = resolve(path(&f));

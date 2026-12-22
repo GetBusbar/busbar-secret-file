@@ -7,6 +7,9 @@
 #![cfg(feature = "dropped-in")]
 
 mod golden;
+#[cfg(unix)]
+#[path = "../../secret-file/src/tests/unprivileged.rs"]
+mod unprivileged;
 
 const DIR: &str = "/tmp/busbar-secret-file-golden";
 
@@ -89,43 +92,48 @@ fn denied_resolver_wire_response_encodes_r_denied() {
     let denied_file = dir.join("unreadable");
     let _cleanup = Cleanup(dir, denied_file.clone());
     std::fs::write(&denied_file, b"secret").unwrap();
+    if unprivileged::reran_without_root(
+        &denied_file,
+        "denied_resolver_wire_response_encodes_r_denied",
+    ) {
+        return;
+    }
     std::fs::set_permissions(&denied_file, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-    if std::fs::File::open(&denied_file).is_err() {
-        let ref_json = serde_json::json!({ "path": denied_file }).to_string();
-        let log = golden::secret(
-            &busbar_secret_file::PLUGIN,
-            b"{}",
-            &[ref_json.as_bytes()],
-            |_| Vec::new(),
-        );
-        let resolve_line = log
-            .lines()
-            .find(|line| line.starts_with("resolve.0 "))
-            .expect("resolve.0 wire line");
-        let mut parts = resolve_line.split_whitespace();
-        let _label = parts.next().unwrap();
-        let status: u32 = parts.next().unwrap().parse().unwrap();
-        let wire_bytes = decode_hex(parts.next().unwrap());
-        assert_eq!(status, Status::REFUSED.0);
-        let recs: Vec<_> = Records::new(&wire_bytes)
-            .map(|r| r.expect("valid wire record"))
-            .collect();
-        assert_eq!(recs.len(), 1);
-        assert_eq!(recs[0].tag, tag::FAIL);
-        let (head, detail) = recs[0].pod_tail::<FailRec>().expect("FAIL record");
-        assert_eq!(
-            (head.status, head.code),
-            (Status::REFUSED.0, refused::R_DENIED)
-        );
-        assert!(
-            std::str::from_utf8(detail)
-                .unwrap()
-                .contains("cannot resolve:"),
-            "unexpected fail detail: {:?}",
-            std::str::from_utf8(detail)
-        );
-    }
+    std::fs::File::open(&denied_file).expect_err("0o000 file must be unreadable");
+    let ref_json = serde_json::json!({ "path": denied_file }).to_string();
+    let log = golden::secret(
+        &busbar_secret_file::PLUGIN,
+        b"{}",
+        &[ref_json.as_bytes()],
+        |_| Vec::new(),
+    );
+    let resolve_line = log
+        .lines()
+        .find(|line| line.starts_with("resolve.0 "))
+        .expect("resolve.0 wire line");
+    let mut parts = resolve_line.split_whitespace();
+    let _label = parts.next().unwrap();
+    let status: u32 = parts.next().unwrap().parse().unwrap();
+    let wire_bytes = decode_hex(parts.next().unwrap());
+    assert_eq!(status, Status::REFUSED.0);
+    let recs: Vec<_> = Records::new(&wire_bytes)
+        .map(|r| r.expect("valid wire record"))
+        .collect();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].tag, tag::FAIL);
+    let (head, detail) = recs[0].pod_tail::<FailRec>().expect("FAIL record");
+    assert_eq!(
+        (head.status, head.code),
+        (Status::REFUSED.0, refused::R_DENIED)
+    );
+    assert!(
+        std::str::from_utf8(detail)
+            .unwrap()
+            .contains("cannot resolve:"),
+        "unexpected fail detail: {:?}",
+        std::str::from_utf8(detail)
+    );
 }
 
 #[test]
