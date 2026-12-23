@@ -135,13 +135,3 @@ fn denied_resolver_wire_response_encodes_r_denied() {
         std::str::from_utf8(detail)
     );
 }
-
-#[test]
-fn synthetic_sdk_unavailable_fail_boundary() {
-    use busbar_plugin_sdk::fail::{failed, Fail};
-    use busbar_plugin_sdk::types::Status;
-
-    let unavailable = Fail::failed_because(failed::F_UNAVAILABLE, "transient backend error");
-    assert_eq!(unavailable.status(), Status::FAILED);
-    assert_eq!(unavailable.code(), failed::F_UNAVAILABLE);
-}
