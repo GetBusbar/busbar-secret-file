@@ -24,10 +24,11 @@ at the pin); change them there, not here.
 ## This repo tests itself against busbar
 
 Internal CI tests against the commit it resolves from the tag in `.busbar-ref`. It runs formatting,
-strict Clippy, dependency checks and this repository's ordinary Rust tests. The tests drive the plugin through
-`busbar-plugin-test` (the SDK safe test host; no `unsafe`): the conformance suites run the linked
-`PLUGIN` and, through admit, the release cdylib CI builds in its own step and exports as
-`BUSBAR_PLUGIN_CDYLIB`; a missing library fails the tests.
+strict Clippy, dependency checks and this repository's ordinary Rust tests: the unit tests in
+`secret-file/src/tests/` and the in-process wire golden (`secret-file-plugin/tests/wire_golden.rs`), which
+drives the `PLUGIN` header through its real entries. No Rust test loads the cdylib, and `cargo test` does not
+read [`testing/conformance/cases.toml`](testing/conformance/cases.toml): a separate CI conformance job runs
+those cases against the release cdylib.
 
 Keep product assertions in this repository. Exercise both the linked and the dropped-in image and retain negative
 cases that distinguish a refused input or failed operation from success. There is no shared kind

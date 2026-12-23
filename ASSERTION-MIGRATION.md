@@ -1,8 +1,9 @@
 # Test ledger: the MIN-3 port
 
 The 1.5.x tests drove this plugin through the old loader dispatcher (`Frame`, `Plugin::call`, `load_dropped`,
-`SecretRows`), the Statement rendering and the contract's door macros. MIN-3 removes all of that surface; a test now
-reaches the plugin only through `busbar-plugin-test` (rule 1b, no `unsafe`: every crate root forbids `unsafe_code`) or the wire golden recorder.
+`SecretRows`), the Statement rendering and the contract's door macros. MIN-3 removes all of that surface. The Rust
+tests here are unit tests and the wire golden recorder; every crate root forbids `unsafe_code`. The conformance cases run in a
+separate CI job, not in `cargo test`.
 
 | Old test or file | Disposition |
 |---|---|
@@ -15,6 +16,6 @@ reaches the plugin only through `busbar-plugin-test` (rule 1b, no `unsafe`: ever
 | `wipe_probe.rs` (own `unsafe` allocator), `wiping_tests.rs` | `src/tests/wiping_tests.rs`: the bounded reader's allocation shape (no read lent more than `READ_MAX`, the final growth capped at the read limit). The freed-block canary scans need the SDK test host's `Watch`, which a plugin without a busbar dev-dependency cannot reach; they are open for owner decision (see that file's header) |
 | `benches/resolve.rs` | dropped: it measured the old dispatcher path; the request path is core's cache now |
 | `lib_tests.rs` | kept: every fail-closed read branch and refusal text. Removed: the "first buffer no allocation can hold" test (the buffer is now clamped to the bound before it is sized, so it cannot occur) |
-| `tests/root/mod.rs`, `build.rs`, `source_scan_needles.json` | untouched: inert in this repo, consumed by core's assembly harness (W2) |
+| `build.rs`, `source_scan_needles.json` | untouched: inert in this repo, consumed by core's assembly harness (W2) |
 
 Nothing here was run locally (no builds on the Mac); CI runs it.

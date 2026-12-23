@@ -335,7 +335,14 @@ fn an_io_error_is_classified_config_or_transient_by_its_kind() {
     }
     #[cfg(unix)]
     {
-        for errno in [libc::EMFILE, libc::ENFILE, libc::EIO] {
+        for errno in [
+            libc::EMFILE,
+            libc::ENFILE,
+            libc::EIO,
+            libc::EHOSTDOWN,
+            #[cfg(target_os = "linux")]
+            libc::EREMOTEIO,
+        ] {
             assert_eq!(
                 io_refusal("/p", &Error::from_raw_os_error(errno)).kind,
                 SecretErrorKind::Unavailable,
@@ -463,6 +470,12 @@ fn an_unopenable_directory_is_refused_as_a_directory() {
     let dir = TempDir::new("dir-denied");
     let d = dir.path("sub");
     std::fs::create_dir_all(&d).unwrap();
+    if unprivileged::reran_without_root(
+        &d,
+        "tests::an_unopenable_directory_is_refused_as_a_directory",
+    ) {
+        return;
+    }
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
     let e = resolve(path(&d));
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -613,6 +626,12 @@ fn an_unopenable_fifo_is_refused_as_not_a_regular_file() {
         .status()
         .expect("mkfifo runs");
     assert!(made.success(), "mkfifo made the fifo");
+    if unprivileged::reran_without_root(
+        &fifo,
+        "tests::an_unopenable_fifo_is_refused_as_not_a_regular_file",
+    ) {
+        return;
+    }
     std::fs::set_permissions(&fifo, std::fs::Permissions::from_mode(0o000)).unwrap();
     let e = resolve(path(&fifo));
     let e = e.expect_err("refused");
@@ -932,12 +951,98 @@ fn non_linux_open_rejects_world_writable_directories_and_allows_private_director
     }
 }
 
+#[cfg(unix)]
 #[test]
-fn offline_resolution_flag_matches_dropped_in_feature() {
+fn non_linux_open_rejects_a_middle_symlink_in_a_world_writable_directory() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = TempDir::new("middle-hop");
+    let (keys, shared) = (dir.path("keys"), dir.path("shared"));
+    std::fs::create_dir(&keys).unwrap();
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::write(keys.join("v1"), b"trusted-secret").unwrap();
+
+    // The given path and the final target are in private directories; only the middle link is not.
+    symlink(keys.join("v1"), shared.join("file")).unwrap();
+    symlink(shared.join("file"), dir.path("by-file")).unwrap();
+    symlink(&keys, shared.join("dir")).unwrap();
+    symlink(shared.join("dir"), dir.path("by-dir")).unwrap();
+
+    for bad in [dir.path("by-file"), dir.path("by-dir").join("v1")] {
+        let err = open_regular_non_linux(bad.to_str().unwrap())
+            .expect_err("a link another user can repoint must be refused");
+        assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
+        assert!(err.message.contains("world-writable"), "{}", err.message);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn non_linux_open_checks_the_directory_holding_the_given_link() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = TempDir::new("given-link");
+    let target = dir.path("target");
+    std::fs::write(&target, b"private-secret").unwrap();
+    for mode in [0o770, 0o777, 0o1777] {
+        let shared = dir.path(&format!("shared-{mode:o}"));
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
+        let link = shared.join("link");
+        symlink(&target, &link).unwrap();
+        let err = open_regular_non_linux(link.to_str().unwrap())
+            .expect_err("a private target does not excuse the link's directory");
+        assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
+        assert!(err.message.contains("world-writable"), "{}", err.message);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn non_linux_open_follows_private_links_as_kubernetes_projects_them() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = TempDir::new("projected");
+    let version = dir.path("..2026_v1");
+    std::fs::create_dir(&version).unwrap();
+    std::fs::set_permissions(&version, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(version.join("key"), b"projected-secret").unwrap();
+    symlink("..2026_v1", dir.path("..data")).unwrap();
+    symlink("./..data/../..data/key", dir.path("key")).unwrap();
+
+    let key = dir.path("key");
+    let (mut file, md) = open_regular_non_linux(key.to_str().unwrap()).expect("opens");
+    let bytes = read_bounded(&mut file, md.len(), "/projected").expect("reads bytes");
+    assert_eq!(bytes.as_slice(), b"projected-secret");
+    assert_eq!(
+        ensure_trusted_parent_dirs(key.to_str().unwrap()).expect("trusted"),
+        std::fs::canonicalize(&key).unwrap()
+    );
+
+    let own = dir.path("loop");
+    symlink("loop", &own).unwrap();
+    let err = ensure_trusted_parent_dirs(own.to_str().unwrap()).expect_err("a loop is refused");
+    assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
+}
+
+#[test]
+fn only_a_compiled_in_build_declares_offline_resolution() {
+    use crate::door::resolves_offline;
     use busbar_plugin_sdk::typed::secret::Secret;
+
+    assert!(resolves_offline(false), "the linked build resolves offline");
+    assert!(!resolves_offline(true), "core refuses it from a dropped-in");
     assert_eq!(
         <crate::door::File as Secret>::OFFLINE,
-        !cfg!(feature = "dropped-in")
+        resolves_offline(cfg!(feature = "dropped-in"))
+    );
+    // `--all-features` builds only the dropped-in side, where a constant `false` would pass too.
+    assert!(
+        include_str!("../door.rs")
+            .contains(r#"const OFFLINE: bool = resolves_offline(cfg!(feature = "dropped-in"));"#),
+        "OFFLINE follows the feature"
     );
 }
 
@@ -1019,6 +1124,30 @@ fn concurrent_truncate_and_regrow_is_refused_as_unavailable() {
     assert!(err.message.contains("truncated"), "{}", err.message);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_atomic_rename_over_the_path_mid_read_resolves_the_opened_value() {
+    let dir = TempDir::new("rename-mid-read");
+    let (p, new) = (dir.path("secret"), dir.path("secret.new"));
+    std::fs::write(&p, b"old-secret").unwrap();
+    std::fs::write(&new, b"new-secret").unwrap();
+    let mut reader = std::fs::File::open(&p).unwrap();
+    let initial_md = reader.metadata().unwrap();
+    let got = read_regular_file(&mut reader, &initial_md, p.to_str().unwrap(), || {
+        // Outlast the filesystem's timestamp tick, so unlinking the old inode moves its ctime.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::rename(&new, &p).unwrap();
+    });
+    assert_eq!(
+        got.expect("the opened value resolves whole").as_slice(),
+        b"old-secret"
+    );
+    assert_eq!(
+        resolve(path(&p)).expect("resolves").as_slice(),
+        b"new-secret"
+    );
+}
+
 #[test]
 fn concurrent_in_place_rewrite_is_refused_as_unavailable() {
     use std::io::{Seek as _, Write as _};
@@ -1049,6 +1178,139 @@ fn concurrent_in_place_rewrite_is_refused_as_unavailable() {
     })
     .expect_err("concurrent in-place rewrite must fail closed as unavailable");
     assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
+}
+
+#[test]
+fn a_concurrent_append_is_refused_as_unavailable() {
+    use std::io::Write as _;
+
+    let dir = TempDir::new("append-mid-read");
+    let p = dir.path("secret");
+    std::fs::write(&p, b"first-half").unwrap();
+    let mut writer = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+    let mut reader = std::fs::File::open(&p).unwrap();
+    let initial_md = reader.metadata().unwrap();
+    // The read reaches the appended bytes, so only the stamp tells them from a whole value.
+    let err = read_regular_file(&mut reader, &initial_md, p.to_str().unwrap(), || {
+        writer.write_all(b"+second").unwrap();
+    })
+    .expect_err("a value still being written must fail closed");
+    assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
+    assert!(
+        err.message.contains("modified during read"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn a_rewrite_that_leaves_length_and_mtime_is_refused_by_the_second_read() {
+    use std::io::Write as _;
+
+    let dir = TempDir::new("same-stamp-rewrite");
+    let p = dir.path("secret");
+    std::fs::write(&p, b"old-secret").unwrap();
+    let mut writer = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+    let mut reader = std::fs::File::open(&p).unwrap();
+    let initial_md = reader.metadata().unwrap();
+    let mtime = initial_md.modified().unwrap();
+    let err = read_regular_file(&mut reader, &initial_md, p.to_str().unwrap(), || {
+        writer.write_all(b"new-secret").unwrap();
+        writer.set_modified(mtime).unwrap();
+    })
+    .expect_err("the second read must see the new bytes");
+    let after_md = reader.metadata().unwrap();
+    assert!(
+        FileStamp::from_metadata(&after_md) == FileStamp::from_metadata(&initial_md),
+        "the rewrite kept the stamp, so the second read alone refused it"
+    );
+    assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
+    assert!(
+        err.message.contains("modified during read"),
+        "{}",
+        err.message
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn every_refusal_escapes_the_path_it_names() {
+    use std::io::{Error, ErrorKind, Write as _};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("ctl-every");
+    let holder = dir.path("a\nb\u{1b}c\u{2028}d");
+    std::fs::create_dir(&holder).unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o700);
+    let file = holder.join("secret");
+    let raw = file.to_str().unwrap();
+    let write = |bytes: &[u8]| std::fs::write(&file, bytes).unwrap();
+    let open = || {
+        let reader = std::fs::File::open(&file).unwrap();
+        let md = reader.metadata().unwrap();
+        (reader, md)
+    };
+
+    write(b"");
+    let empty = resolve_path(raw).expect_err("empty");
+    mode(0o777);
+    let untrusted = ensure_trusted_parent_dirs(raw).expect_err("untrusted");
+    mode(0o700);
+
+    write(b"secret");
+    let (mut reader, md) = open();
+    write(b"");
+    let truncated = read_regular_file(&mut reader, &md, raw, || {}).expect_err("truncated");
+
+    write(b"secret");
+    let (mut reader, md) = open();
+    let grown = read_regular_file(&mut reader, &md, raw, || write(b"secret, longer"))
+        .expect_err("stamp moved");
+
+    write(b"secret");
+    let (mut reader, md) = open();
+    let rewritten = read_regular_file(&mut reader, &md, raw, || {
+        let mut writer = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        writer.write_all(b"SECRET").unwrap();
+        writer.set_modified(md.modified().unwrap()).unwrap();
+    })
+    .expect_err("bytes moved");
+
+    let holder_md = std::fs::metadata(&holder).unwrap();
+    for (names, e) in [
+        ("EMPTY", empty),
+        ("world-writable", untrusted),
+        ("truncated during read", truncated),
+        ("modified during read", grown),
+        ("modified during read", rewritten),
+        ("larger than", over_bound(raw)),
+        ("not a regular file", not_regular(raw, &holder_md)),
+        (
+            "procfs",
+            procfs_reopen_error(raw, &Error::from(ErrorKind::NotFound)),
+        ),
+        (
+            "cannot resolve",
+            io_refusal(raw, &Error::from(ErrorKind::TimedOut)),
+        ),
+    ] {
+        assert!(e.message.contains(names), "{names}: {:?}", e.message);
+        assert!(
+            e.message.contains("a\\nb\\u{1b}c\\u{2028}d/secret"),
+            "{names}: {:?}",
+            e.message
+        );
+        assert!(
+            !e.message
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
+            "{names}: {:?}",
+            e.message
+        );
+    }
 }
 
 #[cfg(unix)]

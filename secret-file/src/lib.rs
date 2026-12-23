@@ -206,45 +206,76 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
     proc_fd::open_regular_with_proc_dir(path, "/proc/self/fd", || {})
 }
 
-/// Rejects paths whose parent is group/world-writable or whose ancestor chain has a non-sticky
-/// group/world-writable dir; non-Linux lacks safe `O_PATH` reopen under `forbid(unsafe_code)`.
+/// Symlinks followed before a path is refused as a loop; the Linux kernel's own cap.
+#[cfg(all(unix, any(test, not(target_os = "linux"))))]
+const MAX_LINK_HOPS: usize = 40;
+
+/// Resolves `path` one component at a time and returns its canonical form, refusing it when any
+/// directory it looks a name up in is group/world-writable. A sticky one is allowed unless the name
+/// is a symlink or the file itself. Non-Linux lacks safe `O_PATH` reopen under `forbid(unsafe_code)`.
 #[cfg(all(unix, any(test, not(target_os = "linux"))))]
 fn ensure_trusted_parent_dirs(path: &str) -> SecretResult<std::path::PathBuf> {
+    use std::ffi::OsString;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::{Component, Path, PathBuf};
 
-    fn check_dir_chain(raw_path: &str, target: &std::path::Path) -> SecretResult<()> {
-        let abs = if target.is_absolute() {
-            target.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map_err(|e| io_refusal(raw_path, &e))?
-                .join(target)
-        };
-        let mut current = abs.parent();
-        let mut immediate = true;
-        while let Some(dir) = current {
-            let md = std::fs::metadata(dir).map_err(|e| io_refusal(raw_path, &e))?;
-            let mode = md.permissions().mode();
-            if (mode & 0o022) != 0 && (immediate || (mode & 0o1000) == 0) {
-                return Err(SecretModuleError::invalid(format!(
-                    "secret file:{} cannot resolve: refusing non-pinned open inside \
-                     group- or world-writable directory (fail-closed)",
-                    Shown(raw_path)
-                )));
-            }
-            immediate = false;
-            current = dir.parent();
+    /// Stacks the components of `of` so that its first one pops first.
+    fn stack(pending: &mut Vec<OsString>, of: &Path) {
+        pending.extend(
+            of.components()
+                .rev()
+                .filter(|c| *c != Component::CurDir)
+                .map(|c| c.as_os_str().to_owned()),
+        );
+    }
+
+    let io = |e: std::io::Error| io_refusal(path, &e);
+    let raw = Path::new(path);
+    let mut pending = Vec::new();
+    stack(&mut pending, raw);
+    if !raw.is_absolute() {
+        stack(&mut pending, &std::env::current_dir().map_err(io)?);
+    }
+    // Always canonical, so `..` is its parent.
+    let mut resolved = PathBuf::from("/");
+    let mut hops = 0;
+    while let Some(name) = pending.pop() {
+        if name == "/" {
+            resolved = PathBuf::from("/");
+            continue;
         }
-        Ok(())
+        if name == ".." {
+            resolved.pop();
+            continue;
+        }
+        let mode = std::fs::metadata(&resolved)
+            .map_err(io)?
+            .permissions()
+            .mode();
+        let entry = resolved.join(&name);
+        let is_link = std::fs::symlink_metadata(&entry)
+            .map_err(io)?
+            .file_type()
+            .is_symlink();
+        let link_or_file = is_link || pending.is_empty();
+        if (mode & 0o022) != 0 && (link_or_file || (mode & 0o1000) == 0) {
+            return Err(SecretModuleError::invalid(format!(
+                "secret file:{} cannot resolve: refusing non-pinned open inside \
+                 group- or world-writable directory (fail-closed)",
+                Shown(path)
+            )));
+        }
+        if !is_link {
+            resolved = entry;
+            continue;
+        }
+        hops += 1;
+        if hops > MAX_LINK_HOPS {
+            return Err(io(std::io::Error::from_raw_os_error(libc::ELOOP)));
+        }
+        stack(&mut pending, &std::fs::read_link(&entry).map_err(io)?);
     }
-
-    let raw = std::path::Path::new(path);
-    check_dir_chain(path, raw)?;
-    let canonical = std::fs::canonicalize(raw).map_err(|e| io_refusal(path, &e))?;
-    if canonical != raw {
-        check_dir_chain(path, &canonical)?;
-    }
-    Ok(canonical)
+    Ok(resolved)
 }
 
 #[cfg(all(unix, any(test, not(target_os = "linux"))))]
@@ -291,14 +322,14 @@ fn open_regular(path: &str) -> SecretResult<(std::fs::File, std::fs::Metadata)> 
     Ok((file, md))
 }
 
+/// What an in-place write moves. Not ctime: replacing the path by rename unlinks the opened inode,
+/// which moves its ctime and leaves its bytes alone.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
     len: u64,
     modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
     mtime_nsec: (i64, i64),
-    #[cfg(unix)]
-    ctime_nsec: (i64, i64),
 }
 
 impl FileStamp {
@@ -310,8 +341,6 @@ impl FileStamp {
             modified: md.modified().ok(),
             #[cfg(unix)]
             mtime_nsec: (md.mtime(), md.mtime_nsec()),
-            #[cfg(unix)]
-            ctime_nsec: (md.ctime(), md.ctime_nsec()),
         }
     }
 }
@@ -398,6 +427,23 @@ fn read_bounded(r: &mut impl std::io::Read, hint: u64, path: &str) -> SecretResu
     read_bounded_with(r, hint, path, || {})
 }
 
+/// Reads at most one byte into its own wiping buffer, repeating an interrupted read; empty at EOF.
+fn probe_one(r: &mut impl std::io::Read, path: &str) -> SecretResult<SecureVec> {
+    let io = |e: std::io::Error| io_refusal(path, &e);
+    let overflow = |_| io(std::io::ErrorKind::OutOfMemory.into());
+    let mut probe = SecureVec::with_capacity(1).map_err(overflow)?;
+    loop {
+        match probe
+            .read_into(1, Tail::Wipe, |lent| r.read(lent))
+            .map_err(overflow)?
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(io(e)),
+            Ok(_) => return Ok(probe),
+        }
+    }
+}
+
 fn read_bounded_with(
     r: &mut impl std::io::Read,
     hint: u64,
@@ -419,43 +465,23 @@ fn read_bounded_with(
         let len = buf.len();
         if len == MAX_SECRET_LEN {
             // Probe for trailing bytes in a 1-byte wiping buffer instead of copying ~16 MiB.
-            let mut probe = SecureVec::with_capacity(1).map_err(overflow)?;
-            let n = loop {
-                match probe
-                    .read_into(1, Tail::Wipe, |lent| r.read(lent))
-                    .map_err(overflow)?
-                {
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(io(e)),
-                    Ok(n) => break n,
-                }
-            };
+            let probe = probe_one(r, path)?;
             if !notified {
                 after_first_read();
             }
-            if n > 0 {
+            if !probe.is_empty() {
                 return Err(over_bound(path));
             }
             break;
         }
         if buf.capacity() == len && len > limit / 2 {
             // Probe 1 byte at near-limit capacity boundaries to avoid a ~16 MiB copy on EOF.
-            let mut probe = SecureVec::with_capacity(1).map_err(overflow)?;
-            let n = loop {
-                match probe
-                    .read_into(1, Tail::Wipe, |lent| r.read(lent))
-                    .map_err(overflow)?
-                {
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(io(e)),
-                    Ok(n) => break n,
-                }
-            };
+            let probe = probe_one(r, path)?;
             if !notified {
                 notified = true;
                 after_first_read();
             }
-            if n == 0 {
+            if probe.is_empty() {
                 break;
             }
             let mut grown = SecureVec::with_capacity(limit).map_err(overflow)?;
@@ -497,8 +523,10 @@ fn io_refusal(path: &str, e: &std::io::Error) -> SecretModuleError {
     #[cfg(unix)]
     let outage_errno = matches!(
         e.raw_os_error(),
-        Some(libc::EMFILE | libc::ENFILE | libc::EIO)
+        Some(libc::EMFILE | libc::ENFILE | libc::EIO | libc::EHOSTDOWN)
     );
+    #[cfg(target_os = "linux")]
+    let outage_errno = outage_errno || e.raw_os_error() == Some(libc::EREMOTEIO);
     #[cfg(not(unix))]
     let outage_errno = false;
     let kind = match e.kind() {

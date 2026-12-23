@@ -16,6 +16,11 @@ pub(crate) const REF_SCHEMA: &str = r#"{"type":"object","required":["path"],"add
 
 const RESOLVE_CEILING_US: u64 = 10_000_000;
 
+/// Only compiled-in builds may declare offline resolution; core rejects dropped-in images that do.
+pub(crate) const fn resolves_offline(dropped_in: bool) -> bool {
+    !dropped_in
+}
+
 /// Stateless `file` secret source plugin instance.
 #[derive(Debug)]
 pub struct File;
@@ -36,8 +41,7 @@ impl Secret for File {
     type Pending = ();
     const REF_SCHEMA: &'static str = REF_SCHEMA;
     const CEILING_US: u64 = RESOLVE_CEILING_US;
-    // Only compiled-in builds may declare offline resolution; core rejects dropped-in images that do.
-    const OFFLINE: bool = !cfg!(feature = "dropped-in");
+    const OFFLINE: bool = resolves_offline(cfg!(feature = "dropped-in"));
     const SUGAR: Option<Sugar> = Some(Sugar {
         word: crate::WORD,
         key: crate::KEY,

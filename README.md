@@ -101,12 +101,12 @@ well-formed line. Refusals of the settings themselves (malformed or non-object s
 | Settings are not a JSON object | `INVALID` |
 | File missing | `NOT_FOUND` |
 | Permission denied | `DENIED` |
-| Transient I/O (`EMFILE`, `ENFILE`, `EIO`, timeouts, network-filesystem errors, out of memory), premature EOF, or concurrent file modification/truncation during read | `UNAVAILABLE` |
+| Transient I/O (`EMFILE`, `ENFILE`, `EIO`, timeouts, network-filesystem errors such as `EHOSTDOWN`, out of memory), premature EOF, or concurrent in-place modification/truncation during read | `UNAVAILABLE` |
 | Empty file | `INVALID` (`resolved to an EMPTY file`) |
 | Directory, device node, fifo or socket (including one the process may not open) | `INVALID`, naming the file type |
 | File larger than `HARD_MAX_BYTES`, at open or during the read | `INVALID`, naming the path and the bound |
 | Linux: reopening the pinned descriptor through `/proc/self/fd` fails with `NotFound` or `NotADirectory` | `UNAVAILABLE`, naming the missing procfs prerequisite (other reopen errors map as above, e.g. permission denied → `DENIED`) |
-| Non-Linux Unix: the immediate parent of the path or of its canonical target is group- or world-writable, or either ancestor chain has a non-sticky group- or world-writable directory | `INVALID` (`refusing non-pinned open inside group- or world-writable directory (fail-closed)`) |
+| Non-Linux Unix: the directory holding the file, or any symlink on the way to it, is group- or world-writable, or any other directory on the way is group- or world-writable and not sticky | `INVALID` (`refusing non-pinned open inside group- or world-writable directory (fail-closed)`) |
 
 ## Security
 
@@ -115,20 +115,23 @@ well-formed line. Refusals of the settings themselves (malformed or non-object s
   `resolve` runs; the plugin's direct `resolve` entry point does not itself require an absolute path.
   Every unexpected file type, size overrun or I/O failure (other than an interrupted read, which is
   repeated) is refused. Concurrent in-place writes or truncation during a read are detected on a
-  best-effort basis from the opened handle's length, modification metadata, and a second bounded
+  best-effort basis from the opened handle's length, modification time, and a second bounded
   verification read, and refused `UNAVAILABLE`; because coarse filesystem timestamps or rapid
   repeated writes can still race with in-place overwrites, operators must rotate secret files via
-  atomic rename replacement for snapshot-consistent updates. Nothing falls back to a default or a
-  partial value.
+  atomic rename replacement for snapshot-consistent updates. A rename during a read does not disturb
+  it: that `resolve` returns the whole value it opened, and the next one returns the new value.
+  Nothing falls back to a default or a partial value.
 - **No device or fifo side effects.** On Linux the path is pinned with `O_PATH`, which follows symlinks
   without running a device driver's open or blocking on a fifo. The pinned descriptor is checked to be a
   regular file. That exact object is then reopened for reading through `/proc/self/fd` with
   `O_NONBLOCK | O_NOCTTY`, which closes the gap between checking the path and opening it.
 - **Non-Linux Unix.** No safe descriptor-pinned reopen is available there, so the plugin checks the
-  file type before the open. It then checks both the given path and its canonicalized symlink target,
-  refusing either one whose immediate parent directory is group- or world-writable (sticky or not) or whose
-  ancestor chain contains a non-sticky group- or world-writable directory (`refusing non-pinned open inside group- or world-writable directory (fail-closed)`). It opens the canonicalized path with `O_NONBLOCK | O_NOCTTY | O_NOFOLLOW` and re-checks
-  that the opened handle is a regular file.
+  file type before the open. It then follows the path one component at a time, through every symlink (at
+  most 40), and checks each directory on the way. A directory that holds a symlink or the file itself must
+  not be group- or world-writable, sticky or not; any other directory may be only if it is sticky. Otherwise
+  the path is refused (`refusing non-pinned open inside group- or world-writable directory (fail-closed)`).
+  It opens the resulting symlink-free path with `O_NONBLOCK | O_NOCTTY | O_NOFOLLOW` and re-checks that the
+  opened handle is a regular file.
 - **Wiped buffers.** Bytes are read straight into one zeroizing buffer, sized from the opened handle's
   length and lent at most 64 KiB per read. If a reader outruns its stated length, the bytes move into a
   larger buffer and the old one is wiped whole, so no freed buffer is left holding secret bytes.
