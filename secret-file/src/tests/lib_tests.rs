@@ -335,7 +335,14 @@ fn an_io_error_is_classified_config_or_transient_by_its_kind() {
     }
     #[cfg(unix)]
     {
-        for errno in [libc::EMFILE, libc::ENFILE, libc::EIO] {
+        for errno in [
+            libc::EMFILE,
+            libc::ENFILE,
+            libc::EIO,
+            libc::EHOSTDOWN,
+            #[cfg(target_os = "linux")]
+            libc::EREMOTEIO,
+        ] {
             assert_eq!(
                 io_refusal("/p", &Error::from_raw_os_error(errno)).kind,
                 SecretErrorKind::Unavailable,
@@ -932,6 +939,33 @@ fn non_linux_open_rejects_world_writable_directories_and_allows_private_director
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn non_linux_open_rejects_a_middle_symlink_in_a_world_writable_directory() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = TempDir::new("middle-hop");
+    let (keys, shared) = (dir.path("keys"), dir.path("shared"));
+    std::fs::create_dir(&keys).unwrap();
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::write(keys.join("v1"), b"trusted-secret").unwrap();
+
+    // The given path and the final target are in private directories; only the middle link is not.
+    symlink(keys.join("v1"), shared.join("file")).unwrap();
+    symlink(shared.join("file"), dir.path("by-file")).unwrap();
+    symlink(&keys, shared.join("dir")).unwrap();
+    symlink(shared.join("dir"), dir.path("by-dir")).unwrap();
+
+    for bad in [dir.path("by-file"), dir.path("by-dir").join("v1")] {
+        let err = open_regular_non_linux(bad.to_str().unwrap())
+            .expect_err("a link another user can repoint must be refused");
+        assert_eq!(err.kind, SecretErrorKind::Invalid, "{}", err.message);
+        assert!(err.message.contains("world-writable"), "{}", err.message);
+    }
+}
+
 #[test]
 fn offline_resolution_flag_matches_dropped_in_feature() {
     use busbar_plugin_sdk::typed::secret::Secret;
@@ -1017,6 +1051,30 @@ fn concurrent_truncate_and_regrow_is_refused_as_unavailable() {
     .expect_err("truncate-then-regrow must fail closed as unavailable");
     assert_eq!(err.kind, SecretErrorKind::Unavailable, "{}", err.message);
     assert!(err.message.contains("truncated"), "{}", err.message);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_atomic_rename_over_the_path_mid_read_resolves_the_opened_value() {
+    let dir = TempDir::new("rename-mid-read");
+    let (p, new) = (dir.path("secret"), dir.path("secret.new"));
+    std::fs::write(&p, b"old-secret").unwrap();
+    std::fs::write(&new, b"new-secret").unwrap();
+    let mut reader = std::fs::File::open(&p).unwrap();
+    let initial_md = reader.metadata().unwrap();
+    let got = read_regular_file(&mut reader, &initial_md, p.to_str().unwrap(), || {
+        // Outlast the filesystem's timestamp tick, so unlinking the old inode moves its ctime.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::rename(&new, &p).unwrap();
+    });
+    assert_eq!(
+        got.expect("the opened value resolves whole").as_slice(),
+        b"old-secret"
+    );
+    assert_eq!(
+        resolve(path(&p)).expect("resolves").as_slice(),
+        b"new-secret"
+    );
 }
 
 #[test]
